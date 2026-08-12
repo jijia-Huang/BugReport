@@ -71,6 +71,11 @@ def main():
             assert any(item["body"] == "收到，謝謝" for item in comment.json()["comments"])
             assert client.post("/api/bugs", data=form(project="nope")).status_code == 400
             assert client.patch(f"/api/bugs/{bug_id}", json={"status": "done", "author": "小李"}).status_code == 400
+            # status=all 是 CLI 的「不篩選」寫法，API 要接受同一個詞（不然照 CLI 習慣打 API 會 400）
+            all_status = client.get("/api/bugs?status=all")
+            assert all_status.status_code == 200, all_status.text
+            assert any(item["id"] == bug_id for item in all_status.json())
+            assert client.get("/api/bugs?status=done").status_code == 400  # 真的非法值仍要擋
             assert client.post("/api/bugs", data=form(title="   ")).status_code == 400
             traversal = client.post("/api/bugs", data=form(title="路徑測試"), files=[("files", ("../../evil.png", b"png", "image/png"))])
             assert traversal.status_code == 201, traversal.text

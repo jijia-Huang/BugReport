@@ -1,7 +1,9 @@
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import quote
 import logging
+import time
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -23,6 +25,16 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="BUG 回報工具")
 templates = Jinja2Templates(directory=str(ROOT / "templates"))
+
+# 改了 .py 卻忘記重啟，症狀是「行為完全沒變」或「API 回 404」，而且沒有任何提示。
+# 記下啟動時各 .py 的最新修改時間，之後拿來跟磁碟上比對，過期就在畫面上示警。
+# （不用 uvicorn --reload：實測它會說重啟了卻沒真的換 worker，反而更難查。）
+def _newest_py_mtime() -> float:
+    return max((f.stat().st_mtime for f in ROOT.glob("*.py")), default=0.0)
+
+
+CODE_MTIME_AT_START = _newest_py_mtime()
+STARTED_AT = time.time()
 
 
 class DynamicUploadFiles(StaticFiles):
@@ -130,6 +142,15 @@ async def root(request: Request):
     )
 
 
+@app.get("/api/health")
+async def health():
+    """stale=true 代表磁碟上的 .py 比這個行程載入的新 —— 該重啟服務了。"""
+    return {
+        "stale": _newest_py_mtime() > CODE_MTIME_AT_START + 1,   # 1 秒容差，避開檔案系統的時間精度誤差
+        "started_at": datetime.fromtimestamp(STARTED_AT).isoformat(timespec="seconds"),
+    }
+
+
 @app.get('/api/projects')
 async def list_projects():
     return db.list_projects()
@@ -161,6 +182,10 @@ async def list_bugs(
     q: Optional[str] = None,
     unhandled: bool = False,
 ):
+    # CLI 用 --status all 表示不篩選，API 也接受同一個詞，否則照 CLI 習慣打 API 會拿到 400。
+    # db 層只認四個合法狀態，"全部" 的表達方式是不傳。
+    if status == "all":
+        status = None
     try:
         _check_project(project)
         return db.list_bugs(project, status, tag, q, unhandled)
@@ -227,5 +252,9 @@ async def add_comment(bug_id: int, comment: CommentCreate):
 if __name__ == "__main__":
     import uvicorn
 
+    # 刻意不提供 uvicorn --reload。實測（Windows / 這個環境）它會印出
+    # "Reloading..." 但不換掉 worker 行程，等於繼續跑舊程式碼，還會留下
+    # 孤兒 worker 霸佔 port。那讓「我忘了重啟」變成「我以為重啟了」，
+    # 比沒有 reload 更難查。改用 /api/health 的 stale 偵測讓過期的 server 現形。
     port = int(db.load_config().get("port", 8100))
     uvicorn.run(app, host="0.0.0.0", port=port)

@@ -2,9 +2,5 @@
   "port": 8100,
   "max_upload_mb": 500,
   "ffmpeg": "ffmpeg",
-  "projects": [
-    { "key": "aladdin", "name": "Aladdin", "repo": "D:/TMD/Aladdin" },
-    { "key": "caishen3", "name": "Caishen 3", "repo": "D:/TMD/Caishen3" },
-    { "key": "boxer", "name": "Boxer", "repo": "D:/TMD/Boxer" }
-  ]
+  "projects": []
 }

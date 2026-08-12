@@ -550,6 +550,7 @@ function backToList() {
 
 // #12 直接開第 12 筆的詳情，#projects 開專案管理。網址可分享，重新整理也還在同一頁。
 function route() {
+  checkStale();
   const hash = location.hash.replace("#", "");
   if (hash === "projects") {
     stopPolling();
@@ -571,6 +572,15 @@ function route() {
 }
 
 window.addEventListener("hashchange", route);
+
+// 改了 .py 卻忘記重啟服務時，症狀是「行為完全沒變」或 API 突然 404，而且毫無提示。
+// 每次換頁順手問一下，過期就把橫幅打開。失敗就當沒事，這只是輔助提示。
+async function checkStale() {
+  try {
+    const health = await request("/api/health");
+    $("stale-banner").classList.toggle("hidden", !health.stale);
+  } catch (_) { /* 服務沒開的話清單本來就會報錯，不用在這裡多說一次 */ }
+}
 
 $("filter-project").onchange = loadList;
 $("filter-status").onchange = loadList;

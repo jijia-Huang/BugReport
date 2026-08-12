@@ -176,6 +176,16 @@ tr.needs-review .title-cell { font-weight: 600; }
 
 .message { margin: 0 0 10px; color: var(--ink-soft); }
 
+/* 改了 .py 忘記重啟時的示警。用琥珀而不是紅色：這是提醒，不是錯誤 */
+.stale-banner {
+  margin: 0 0 16px; padding: 11px 15px; border-radius: 7px; font-size: 14px;
+  background: var(--b-rev-bg); color: var(--b-rev-fg); border: 1px solid var(--b-rev-line);
+}
+.stale-banner code {
+  font-family: ui-monospace, Consolas, monospace; font-size: 13px;
+  padding: 1px 5px; border-radius: 4px; background: rgb(0 0 0 / .07);
+}
+
 /* ---------- 面板 ---------- */
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 22px 24px; }
 .panel-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
