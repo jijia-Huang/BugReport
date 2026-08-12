@@ -198,6 +198,30 @@ form { display: grid; gap: 14px; max-width: 720px; }
 label { display: grid; gap: 5px; font-weight: 600; }
 textarea { resize: vertical; }
 .hint { font-weight: 400; font-size: 13px; color: var(--ink-soft); }
+/* 貼上／選擇的附件預覽。沒有預覽的話按了 Ctrl+V 不知道有沒有成功 */
+.attach-preview { display: flex; flex-wrap: wrap; gap: 10px; }
+.attach-preview:empty { display: none; }
+.attach-item {
+  width: 132px; border: 1px solid var(--line); border-radius: 7px;
+  padding: 6px; background: var(--soft); position: relative;
+}
+.attach-item img { width: 100%; height: 76px; object-fit: cover; border-radius: 4px; display: block; }
+.attach-item .video-mark {
+  height: 76px; display: grid; place-items: center; border-radius: 4px;
+  background: var(--field-bg); color: var(--ink-soft); font-size: 13px;
+}
+.attach-item .att-name {
+  font-size: 11px; color: var(--ink-soft); margin-top: 5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.attach-item .att-remove {
+  position: absolute; top: -7px; right: -7px; width: 22px; height: 22px;
+  padding: 0; border-radius: 50%; line-height: 1; font-size: 13px;
+  background: var(--danger); color: #fff; border-color: var(--danger);
+}
+/* 拖檔案進來時整個表單給個回饋 */
+#report-form.drop-active { outline: 2px dashed var(--accent); outline-offset: 6px; }
+
 .form-actions { display: flex; align-items: center; gap: 12px; }
 .form-actions button { justify-self: start; }
 .inline-msg { color: var(--ink-soft); font-size: 14px; }

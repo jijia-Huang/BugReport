@@ -69,9 +69,13 @@
         <label>內容<textarea name="body" rows="7" placeholder="怎麼重現？預期是什麼、實際是什麼？"></textarea></label>
         <label>標籤<input name="tags" placeholder="逗號分隔，例如：UI,數值,音效"></label>
         <label>回報人<input id="reporter" name="reporter" required placeholder="你的名字"></label>
-        <label>圖片或影片<input name="files" type="file" multiple accept="image/*,video/*">
-          <span class="hint">影片會自動壓縮並抽出關鍵幀，上傳後需要等一下才看得到</span>
+        <label>圖片或影片<input id="report-files" name="files" type="file" multiple accept="image/*,video/*">
+          <span class="hint">
+            <b>截圖可以直接按 Ctrl+V 貼上</b>（Win+Shift+S 截完就貼，不必先存檔），也可以把檔案拖進來。
+            影片會自動壓縮並抽出關鍵幀，上傳後需要等一下才看得到。
+          </span>
         </label>
+        <div id="attach-preview" class="attach-preview"></div>
         <div class="form-actions"><button id="submit-bug" type="submit">送出回報</button><span id="upload-message" class="inline-msg"></span></div>
       </form>
     </section>

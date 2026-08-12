@@ -234,14 +234,31 @@ def normalize_tags(raw) -> str:
     return ",".join(out)
 
 
+# Windows 的保留裝置名。叫 CON.png 的檔案在 Windows 上會出事，前面加底線避開。
+_WIN_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def safe_filename(name: str) -> str:
     """
-    只保留 [A-Za-z0-9._-]，其餘轉底線，並砍掉所有路徑成分。
-    絕不信任上傳端給的檔名 —— '../../x.png' 必須變成無路徑的安全字串。
+    砍掉所有路徑成分，移除控制字元與 Windows 不允許的字元，但**保留中文**。
+
+    原本是 [A-Za-z0-9._-] 白名單，結果實際使用時「螢幕擷取畫面 2026-08-12 192428.png」
+    整段變成「_______2026-08-12_192428.png」——檔名完全看不出是什麼。改成只擋真正
+    危險的字元。絕不信任上傳端給的檔名：'../../x.png' 必須變成無路徑的安全字串。
     """
     base = str(name).replace("\\", "/").rsplit("/", 1)[-1]
-    base = re.sub(r"[^A-Za-z0-9._-]", "_", base).lstrip(".")
-    return base or "file"
+    base = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]', "_", base)
+    base = base.replace("‮", "_")          # RTL override：會讓檔名在檔案總管裡顯示成反向
+    base = base.strip().strip(".").strip()      # 前後空白與點（Windows 會吃掉，造成紀錄與實際檔名不一致）
+    if not base:
+        return "file"
+    if base.rsplit(".", 1)[0].upper() in _WIN_RESERVED:
+        base = "_" + base
+    return base[:150]
 
 
 def classify(filename: str) -> str:
@@ -499,12 +516,25 @@ def _selftest() -> None:
         assert any("待修 → 已修" in b for b in bodies), bodies
         assert set_status(bug, "fixed", "小王", db_path=p)["changed"] is False  # 同狀態不重複留言
 
-        # 檔名消毒
+        # 檔名消毒：路徑穿越一定要擋掉，但中文要留著
         assert safe_filename("../../evil.png") == "evil.png"
-        assert safe_filename("我的 截圖.PNG").endswith(".PNG")
+        assert safe_filename(r"..\..\evil.png") == "evil.png"
+        assert safe_filename("/etc/passwd") == "passwd"
         assert "/" not in safe_filename("a/b/c.mp4") and "\\" not in safe_filename(r"a\b.mp4")
         assert safe_filename("") == "file"
         assert safe_filename("...") == "file"
+        assert safe_filename("   ") == "file"
+        # 中文要原封不動保留 —— 舊版白名單會把它變成一串底線
+        assert safe_filename("螢幕擷取畫面 2026-08-12 192428.png") == "螢幕擷取畫面 2026-08-12 192428.png"
+        assert safe_filename("我的 截圖.PNG") == "我的 截圖.PNG"
+        # 危險字元與 Windows 保留名
+        assert safe_filename('a<b>c:"d|e?f*.png') == "a_b_c__d_e_f_.png"
+        assert safe_filename("a\x00b.png") == "a_b.png"
+        assert safe_filename("CON.png") == "_CON.png"
+        assert safe_filename("nul") == "_nul"
+        assert safe_filename("con.txt.png") == "con.txt.png"   # 只有 stem 是保留字才算
+        assert safe_filename("x" * 300).__len__() == 150
+        assert safe_filename("  空白.png  ") == "空白.png"
 
         # 不合法輸入
         for bad in (lambda: create_bug("g1", "  ", "小王", db_path=p),

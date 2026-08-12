@@ -528,12 +528,118 @@ $("project-form").onsubmit = async (event) => {
 
 $("manage-projects").onclick = () => { location.hash = "projects"; };
 
+/* ---------------------------------------------------------------- 附件：貼上／拖放 */
+
+// 唯一真實來源是 <input type="file"> 的 files。這樣送出的路徑完全不用改
+// （FormData(form) 照樣把它撈出來），也不必自己維護一份平行清單。
+// input.files 可以用 DataTransfer 產生的 FileList 覆寫，這是把貼上的圖塞進去的辦法。
+function setAttachFiles(files) {
+  const dt = new DataTransfer();
+  files.forEach((f) => dt.items.add(f));
+  $("report-files").files = dt.files;
+  renderAttachPreview();
+}
+
+function attachFiles() {
+  return [...($("report-files").files || [])];
+}
+
+function addAttachFiles(incoming) {
+  const usable = [...incoming].filter((f) => f && f.size > 0);
+  if (!usable.length) return 0;
+  setAttachFiles(attachFiles().concat(usable));
+  return usable.length;
+}
+
+// 貼上的圖瀏覽器一律叫 image.png，多貼幾張就分不出來（後端會變 image_1、image_2）。
+// 給它帶時間的名字，附件清單和 Claude 讀到的檔名都比較有意義。
+function namedPaste(file, index) {
+  const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+  const t = new Date();
+  const stamp = `${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}${String(t.getSeconds()).padStart(2, "0")}`;
+  return new File([file], `paste-${stamp}${index ? "-" + index : ""}.${ext}`, { type: file.type });
+}
+
+function renderAttachPreview() {
+  const box = $("attach-preview");
+  box.replaceChildren();
+  attachFiles().forEach((file, index) => {
+    const item = document.createElement("div");
+    item.className = "attach-item";
+
+    if (file.type.startsWith("image/")) {
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(file);
+      // 預覽用的 blob URL 載入後就可以釋放，不然離開頁面前都佔著記憶體
+      img.onload = () => URL.revokeObjectURL(img.src);
+      img.alt = file.name;
+      item.appendChild(img);
+    } else {
+      const mark = document.createElement("div");
+      mark.className = "video-mark";
+      mark.textContent = "影片";
+      item.appendChild(mark);
+    }
+
+    const name = document.createElement("div");
+    name.className = "att-name";
+    name.textContent = file.name;
+    name.title = `${file.name}（${(file.size / 1024).toFixed(0)} KB）`;
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "att-remove";
+    remove.textContent = "×";
+    remove.title = "移除這個附件";
+    remove.onclick = () => setAttachFiles(attachFiles().filter((_, i) => i !== index));
+
+    item.append(name, remove);
+    box.appendChild(item);
+  });
+}
+
+$("report-files").onchange = renderAttachPreview;
+
+// Ctrl+V 貼上截圖。只在回報表單開著時才接手，且只有真的拿到圖片才 preventDefault，
+// 否則會擋掉在 textarea 裡貼文字。
+document.addEventListener("paste", (event) => {
+  if ($("report-view").classList.contains("hidden")) return;
+  const images = [...(event.clipboardData?.items || [])]
+    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+    .map((item) => item.getAsFile())
+    .filter(Boolean)
+    .map(namedPaste);
+  if (!images.length) return;
+  event.preventDefault();
+  const n = addAttachFiles(images);
+  setMessage($("upload-message"), n ? `已貼上 ${n} 張圖片` : "", n ? "ok" : "");
+});
+
+// 拖放（和貼上共用同一條路徑）
+const reportForm = $("report-form");
+["dragenter", "dragover"].forEach((type) => reportForm.addEventListener(type, (event) => {
+  if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
+  event.preventDefault();
+  reportForm.classList.add("drop-active");
+}));
+["dragleave", "drop"].forEach((type) => reportForm.addEventListener(type, (event) => {
+  if (type === "dragleave" && reportForm.contains(event.relatedTarget)) return;
+  reportForm.classList.remove("drop-active");
+}));
+reportForm.addEventListener("drop", (event) => {
+  if (!event.dataTransfer?.files?.length) return;
+  event.preventDefault();
+  const n = addAttachFiles(event.dataTransfer.files);
+  setMessage($("upload-message"), n ? `已加入 ${n} 個檔案` : "", n ? "ok" : "");
+});
+
 /* ---------------------------------------------------------------- 綁定 */
 
 $("new-bug").onclick = () => {
   if (location.hash) { history.replaceState(null, "", location.pathname); }
   $("reporter").value = savedName();
   setMessage($("upload-message"), "");
+  setAttachFiles([]);        // 清掉上一次留下的附件預覽
   stopPolling();
   currentBugId = null;
   show("report-view");
@@ -597,6 +703,7 @@ $("report-form").onsubmit = async (event) => {
     rememberName(form.reporter.value);
     const bug = await request("/api/bugs", { method: "POST", body: new FormData(form) });
     form.reset();
+    setAttachFiles([]);               // form.reset() 清掉 input.files，預覽要自己清
     setMessage(msg, "");
     await loadList();
     location.hash = String(bug.id);   // 送出後直接跳到剛建立的那筆
