@@ -1,0 +1,38 @@
+# BUG 回報工具 — 依賴
+# 執行環境：Conda 環境 GPTAction（Python 3.12），見「如何開啟專案.md」
+#
+# 安裝：
+#   "D:\Conda\envs\GPTAction\python.exe" -m pip install -r requirements.txt
+
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.24,<1.0
+python-multipart>=0.0.9
+jinja2>=3.1,<4.0
+
+# ---------------------------------------------------------------------------
+# 非 pip 依賴（pip install 不會處理，必須另外確認）
+# ---------------------------------------------------------------------------
+#
+# 1) sqlite3 — Python stdlib，但 GPTAction 環境實測壞掉：
+#        ImportError: DLL load failed while importing _sqlite3
+#    原因是 D:\Conda\envs\GPTAction\DLLs\_sqlite3.pyd 找不到對應的 sqlite3.dll
+#    （env 的 Library\bin 底下沒有，把 base env 的 D:\Conda\Library\bin 掛上 PATH 也無效，
+#     所以不是 PATH 問題而是 env 缺套件）。修法：
+#
+#        conda install -n GPTAction -y --force-reinstall --no-deps sqlite
+#
+#    加 --no-deps 是刻意的：GPTAction 是多個工具共用的環境，不讓 conda solver
+#    順手升降其他套件。修完用以下指令確認：
+#
+#        "D:\Conda\envs\GPTAction\python.exe" -c "import sqlite3;print(sqlite3.sqlite_version)"
+#
+# 2) ffmpeg — 影片轉 mp4 與抽關鍵幀用，必須在 PATH。
+#    本機已有：C:\Program Files\ffmpeg\ffmpeg.exe
+#    路徑可在 config.json 的 "ffmpeg" 欄位覆寫。確認指令：
+#
+#        ffmpeg -version
+#
+# 3) 資料庫本身不需安裝，第一次啟動 app.py 會自動建表；
+#    也可手動初始化：
+#
+#        "D:\Conda\envs\GPTAction\python.exe" db.py

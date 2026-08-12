@@ -1,0 +1,11 @@
+# 本機工作痕跡，絕不 commit
+.claude/tasks/
+
+# 使用者的實際設定（config.example.json 才是進版控的樣板）
+config.json
+
+# 資料與附件
+data/
+
+__pycache__/
+*.pyc
