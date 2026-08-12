@@ -9,3 +9,6 @@ data/
 
 __pycache__/
 *.pyc
+
+# server 執行日誌（data/ 已排除，這裡只是講清楚）
+data/server.*.log
