@@ -68,7 +68,19 @@ CREATE TABLE IF NOT EXISTS comments (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cmt_bug ON comments(bug_id);
+
+-- 專案清單放 DB 而不是 config.json：要能在網頁上新增，而 config.json 同時被
+-- web 與 CLI 讀，從網頁寫檔會有 race。config.json 只留 port/ffmpeg/上限。
+CREATE TABLE IF NOT EXISTS projects (
+  key        TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  repo       TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 """
+
+# 專案代號會被寫進 bugs.project、被 CLI 當篩選參數、出現在網址裡，所以限英數
+KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
 class NotFound(Exception):
@@ -114,8 +126,23 @@ def _tx(db_path=None):
 
 
 def init_db(db_path=None) -> None:
+    # 只有正式資料庫才做 config.json 搬遷。傳了 db_path 的呼叫端（測試、腳本）
+    # 拿到的是乾淨的空庫，不會被使用者的專案清單污染。
+    is_real_db = db_path is None or Path(db_path) == DB_PATH
     with _tx(db_path) as conn:
         conn.executescript(SCHEMA)
+        # 一次性搬遷：專案本來寫在 config.json，第一次跑到有 projects 表時把它們搬進來，
+        # 這樣既有設定不會掉。表裡已經有資料就不再碰 config。
+        empty = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0
+        if is_real_db and empty:
+            for p in load_config().get("projects", []):
+                key = str(p.get("key", "")).strip().lower()
+                if not KEY_RE.match(key):
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO projects (key,name,repo,created_at) VALUES (?,?,?,?)",
+                    (key, p.get("name") or key, p.get("repo") or "", now()),
+                )
 
 
 def load_config() -> dict:
@@ -126,8 +153,67 @@ def load_config() -> dict:
     return {"port": 8100, "max_upload_mb": 500, "ffmpeg": "ffmpeg", "projects": []}
 
 
-def project_keys() -> list:
-    return [p["key"] for p in load_config().get("projects", [])]
+# ---------------------------------------------------------------- 專案
+
+def list_projects(db_path=None) -> list:
+    """含 bug_count，讓 UI 能說明「這個專案還有 N 筆 BUG，不能刪」。"""
+    with _tx(db_path) as conn:
+        rows = conn.execute(
+            "SELECT p.*, (SELECT COUNT(*) FROM bugs b WHERE b.project = p.key) AS bug_count"
+            " FROM projects p ORDER BY p.name COLLATE NOCASE"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def project_keys(db_path=None) -> list:
+    return [p["key"] for p in list_projects(db_path)]
+
+
+def create_project(key, name, repo="", db_path=None) -> str:
+    key = (key or "").strip().lower()
+    name = (name or "").strip()
+    if not KEY_RE.match(key):
+        raise BadInput("專案代號只能用小寫英數、底線與減號，開頭需為英數，最長 32 字")
+    if not name:
+        raise BadInput("專案名稱不能空白")
+    with _tx(db_path) as conn:
+        if conn.execute("SELECT 1 FROM projects WHERE key=?", (key,)).fetchone():
+            raise BadInput(f"專案代號 {key!r} 已經存在")
+        conn.execute(
+            "INSERT INTO projects (key,name,repo,created_at) VALUES (?,?,?,?)",
+            (key, name, (repo or "").strip(), now()),
+        )
+    return key
+
+
+def update_project(key, name=None, repo=None, db_path=None) -> None:
+    """只能改名稱與 repo 路徑。key 是 bugs.project 的參照，不給改。"""
+    sets, params = [], {"key": key}
+    if name is not None:
+        if not name.strip():
+            raise BadInput("專案名稱不能空白")
+        sets.append("name=:name")
+        params["name"] = name.strip()
+    if repo is not None:
+        sets.append("repo=:repo")
+        params["repo"] = repo.strip()
+    if not sets:
+        return
+    with _tx(db_path) as conn:
+        cur = conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE key=:key", params)
+        if cur.rowcount == 0:
+            raise NotFound(f"找不到專案 {key!r}")
+
+
+def delete_project(key, db_path=None) -> None:
+    """還有 BUG 掛在上面就不准刪 —— 否則那些 BUG 會變成孤兒，篩選也選不到。"""
+    with _tx(db_path) as conn:
+        used = conn.execute("SELECT COUNT(*) FROM bugs WHERE project=?", (key,)).fetchone()[0]
+        if used:
+            raise BadInput(f"專案還有 {used} 筆 BUG，不能刪除")
+        cur = conn.execute("DELETE FROM projects WHERE key=?", (key,))
+        if cur.rowcount == 0:
+            raise NotFound(f"找不到專案 {key!r}")
 
 
 # ---------------------------------------------------------------- 輸入正規化
@@ -426,6 +512,43 @@ def _selftest() -> None:
 
         assert classify("a.PNG") == "image" and classify("a.mp4") == "video"
         assert classify("a.txt") == "other"
+
+        # ---- 專案 CRUD ----
+        create_project("aladdin2", " Aladdin 2 ", "D:/TMD/Aladdin2", db_path=p)
+        create_project("boxer2", "Boxer 2", db_path=p)
+        names = [x["name"] for x in list_projects(db_path=p)]
+        assert names == ["Aladdin 2", "Boxer 2"], names       # 去空白、依名稱排序
+        assert set(project_keys(db_path=p)) == {"aladdin2", "boxer2"}
+        assert all(x["bug_count"] == 0 for x in list_projects(db_path=p))
+
+        update_project("boxer2", name="Boxer II", repo="D:/TMD/Boxer2", db_path=p)
+        got_p = [x for x in list_projects(db_path=p) if x["key"] == "boxer2"][0]
+        assert got_p["name"] == "Boxer II" and got_p["repo"] == "D:/TMD/Boxer2"
+
+        # 有 BUG 掛著就不准刪
+        create_bug("boxer2", "掛在 boxer2 的 bug", "小王", db_path=p)
+        assert [x for x in list_projects(db_path=p) if x["key"] == "boxer2"][0]["bug_count"] == 1
+        for bad in (lambda: delete_project("boxer2", db_path=p),          # 還有 BUG
+                    lambda: create_project("aladdin2", "重複", db_path=p),  # key 重複
+                    lambda: create_project("Bad Key", "大寫與空白", db_path=p),
+                    lambda: create_project("-dash", "開頭不是英數", db_path=p),
+                    lambda: create_project("ok", "  ", db_path=p)):       # 名稱空白
+            try:
+                bad()
+            except BadInput:
+                pass
+            else:
+                raise AssertionError("應該要拒絕的專案操作卻通過了")
+        try:
+            update_project("nope", name="x", db_path=p)
+        except NotFound:
+            pass
+        else:
+            raise AssertionError("不存在的專案應該拋 NotFound")
+
+        # 沒 BUG 的可以刪
+        delete_project("aladdin2", db_path=p)
+        assert project_keys(db_path=p) == ["boxer2"]
     print("db.py selftest OK")
 
 

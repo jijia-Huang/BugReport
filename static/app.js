@@ -9,8 +9,46 @@ let pollTimer = null;
 let searchTimer = null;
 
 function show(view) {
-  ["list-view", "report-view", "detail-view"].forEach((id) => $(id).classList.toggle("hidden", id !== view));
+  ["list-view", "report-view", "projects-view", "detail-view"]
+    .forEach((id) => $(id).classList.toggle("hidden", id !== view));
 }
+
+/* ---------------------------------------------------------------- 深淺色 */
+// 三種狀態：未設定＝跟隨系統、"light"、"dark"。
+// 未設定時不要在 <html> 上留 data-theme，CSS 的 prefers-color-scheme 才能生效。
+function currentTheme() {
+  return localStorage.getItem("bugreport-theme") || "auto";
+}
+
+function systemPrefersDark() {
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function applyTheme(theme) {
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  const dark = theme === "dark" || (theme === "auto" && systemPrefersDark());
+  const button = $("theme-toggle");
+  button.textContent = dark ? "☀" : "☾";
+  button.title = theme === "auto"
+    ? `跟隨系統（目前${dark ? "深色" : "淺色"}），點一下切換`
+    : `目前手動${dark ? "深色" : "淺色"}，點一下切換`;
+}
+
+$("theme-toggle").onclick = () => {
+  // 從 auto 起跳時，第一下切到與現在相反的顏色，符合直覺
+  const now = currentTheme();
+  const dark = now === "dark" || (now === "auto" && systemPrefersDark());
+  const next = dark ? "light" : "dark";
+  localStorage.setItem("bugreport-theme", next);
+  applyTheme(next);
+};
+
+if (window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: dark)")
+    .addEventListener("change", () => { if (currentTheme() === "auto") applyTheme("auto"); });
+}
+applyTheme(currentTheme());
 
 function stopPolling() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -356,6 +394,140 @@ async function pollDetail(id) {
   } catch (_) { /* 下一輪重試 */ }
 }
 
+/* ---------------------------------------------------------------- 專案管理 */
+
+// 專案改動後兩個下拉都要跟著更新，否則新增完專案要重新整理才選得到
+function refreshProjectSelects(projects) {
+  const filter = $("filter-project");
+  const report = $("report-project");
+  const keptFilter = filter.value;
+  const keptReport = report.value;
+
+  filter.replaceChildren(new Option("全部專案", ""));
+  report.replaceChildren();
+  projects.forEach((p) => {
+    filter.appendChild(new Option(p.name, p.key));
+    report.appendChild(new Option(p.name, p.key));
+  });
+  // 選到的專案被刪掉時就退回「全部專案」，不要留一個選不到的值
+  filter.value = projects.some((p) => p.key === keptFilter) ? keptFilter : "";
+  if (projects.some((p) => p.key === keptReport)) report.value = keptReport;
+}
+
+function projectRow(project) {
+  const row = document.createElement("tr");
+  const msg = $("project-message");
+
+  const keyCell = document.createElement("td");
+  keyCell.className = "key";
+  keyCell.textContent = project.key;
+
+  const field = (value, patchKey, placeholder) => {
+    const td = document.createElement("td");
+    const input = document.createElement("input");
+    input.value = value || "";
+    input.placeholder = placeholder;
+    // change 只在離開欄位且值真的變了才觸發，比每打一個字就送請求好
+    input.onchange = async () => {
+      const next = input.value.trim();
+      if (patchKey === "name" && !next) {
+        setMessage(msg, "名稱不能空白", "error");
+        input.value = project.name;
+        return;
+      }
+      try {
+        await request(`/api/projects/${encodeURIComponent(project.key)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ [patchKey]: next }),
+        });
+        project[patchKey] = next;
+        setMessage(msg, `已儲存 ${project.key}`, "ok");
+        await loadProjects();
+      } catch (error) {
+        setMessage(msg, `儲存失敗：${error.message}`, "error");
+        input.value = project[patchKey] || "";
+      }
+    };
+    td.appendChild(input);
+    return td;
+  };
+
+  const countCell = document.createElement("td");
+  countCell.className = "num";
+  countCell.textContent = String(project.bug_count);
+
+  const actionCell = document.createElement("td");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "danger-button";
+  remove.textContent = "刪除";
+  if (project.bug_count > 0) {
+    remove.disabled = true;
+    remove.title = `還有 ${project.bug_count} 筆 BUG 掛在這個專案，不能刪除`;
+  }
+  remove.onclick = async () => {
+    // 不用 confirm()：瀏覽器 modal 會卡住整頁。改成按兩下確認。
+    if (remove.dataset.armed !== "1") {
+      remove.dataset.armed = "1";
+      remove.textContent = "再按一次確認";
+      setTimeout(() => {
+        if (remove.dataset.armed === "1") { remove.dataset.armed = ""; remove.textContent = "刪除"; }
+      }, 4000);
+      return;
+    }
+    remove.disabled = true;
+    try {
+      await request(`/api/projects/${encodeURIComponent(project.key)}`, { method: "DELETE" });
+      setMessage(msg, `已刪除 ${project.key}`, "ok");
+      await loadProjects();
+    } catch (error) {
+      setMessage(msg, `刪除失敗：${error.message}`, "error");
+      remove.disabled = false;
+      remove.dataset.armed = "";
+      remove.textContent = "刪除";
+    }
+  };
+  actionCell.appendChild(remove);
+
+  row.append(keyCell, field(project.name, "name", "顯示名稱"),
+             field(project.repo, "repo", "D:/TMD/專案目錄"), countCell, actionCell);
+  return row;
+}
+
+async function loadProjects() {
+  try {
+    const projects = await request("/api/projects");
+    $("project-list").replaceChildren(...projects.map(projectRow));
+    refreshProjectSelects(projects);
+  } catch (error) {
+    setMessage($("project-message"), `讀取專案失敗：${error.message}`, "error");
+  }
+}
+
+$("project-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const msg = $("project-message");
+  const key = $("p-key").value.trim().toLowerCase();
+  const name = $("p-name").value.trim();
+  const repo = $("p-repo").value.trim();
+  if (!key || !name) { setMessage(msg, "代號與名稱都要填", "error"); return; }
+  try {
+    await request("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, name, repo }),
+    });
+    $("p-key").value = ""; $("p-name").value = ""; $("p-repo").value = "";
+    setMessage(msg, `已新增 ${key}`, "ok");
+    await loadProjects();
+  } catch (error) {
+    setMessage(msg, `新增失敗：${error.message}`, "error");
+  }
+};
+
+$("manage-projects").onclick = () => { location.hash = "projects"; };
+
 /* ---------------------------------------------------------------- 綁定 */
 
 $("new-bug").onclick = () => {
@@ -376,9 +548,18 @@ function backToList() {
   else route();
 }
 
-// #12 直接開第 12 筆的詳情。網址可分享，重新整理也還在同一筆。
+// #12 直接開第 12 筆的詳情，#projects 開專案管理。網址可分享，重新整理也還在同一頁。
 function route() {
-  const id = parseInt(location.hash.replace("#", ""), 10);
+  const hash = location.hash.replace("#", "");
+  if (hash === "projects") {
+    stopPolling();
+    currentBugId = null;
+    setMessage($("project-message"), "");
+    show("projects-view");
+    loadProjects();
+    return;
+  }
+  const id = parseInt(hash, 10);
   if (id > 0) {
     openDetail(id);
   } else {

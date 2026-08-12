@@ -54,6 +54,17 @@ class CommentCreate(BaseModel):
     body: str
 
 
+class ProjectCreate(BaseModel):
+    key: str
+    name: str
+    repo: str = ''
+
+
+class ProjectPatch(BaseModel):
+    name: Optional[str] = None
+    repo: Optional[str] = None
+
+
 @app.on_event("startup")
 async def startup() -> None:
     Path(db.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
@@ -86,6 +97,13 @@ def _bug_with_urls(bug: dict) -> dict:
     return bug
 
 
+def _get_project(key: str) -> dict:
+    project = next((p for p in db.list_projects() if p['key'] == key), None)
+    if project is None:
+        raise db.NotFound(f'找不到專案 {key!r}')
+    return project
+
+
 def _validate_uploads(files: List[UploadFile]) -> None:
     for upload in files:
         filename = db.safe_filename(upload.filename or "")
@@ -106,10 +124,33 @@ async def root(request: Request):
         "index.html",
         {
             "request": request,
-            "projects": db.load_config().get("projects", []),
+            "projects": db.list_projects(),
             "statuses": db.STATUS_LABELS,
         },
     )
+
+
+@app.get('/api/projects')
+async def list_projects():
+    return db.list_projects()
+
+
+@app.post('/api/projects', status_code=201)
+async def create_project(project: ProjectCreate):
+    key = db.create_project(project.key, project.name, project.repo)
+    return _get_project(key)
+
+
+@app.patch('/api/projects/{key}')
+async def patch_project(key: str, patch: ProjectPatch):
+    db.update_project(key, **patch.model_dump(exclude_unset=True))
+    return _get_project(key)
+
+
+@app.delete('/api/projects/{key}')
+async def delete_project(key: str):
+    db.delete_project(key)
+    return {'deleted': key}
 
 
 @app.get("/api/bugs")

@@ -168,7 +168,7 @@ def cmd_comment(args) -> int:
 
 
 def cmd_projects(args) -> int:
-    projects = db.load_config().get("projects", [])
+    projects = db.list_projects()
     if args.json:
         _print_json(projects)
     else:

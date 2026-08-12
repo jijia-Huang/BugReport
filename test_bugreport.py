@@ -15,13 +15,49 @@ def form(project="aladdin", title="輪盤跳電", reporter="小王", **extra):
 
 def main():
     old_db_path, old_upload_dir = db.DB_PATH, db.UPLOAD_DIR
+    old_config_path = db.CONFIG_PATH
     root = Path(__file__).parent / f".test-{uuid.uuid4().hex}"
     root.mkdir()
     try:
         db.DB_PATH = root / "bugs.db"
         db.UPLOAD_DIR = root / "uploads"
+        db.CONFIG_PATH = root / 'missing-config.json'
         import app as web
         with TestClient(web.app) as client:
+            db.create_project('aladdin', 'Aladdin', db_path=db.DB_PATH)
+
+            project = client.post(
+                '/api/projects',
+                json={'key': 'portal', 'name': 'Portal', 'repo': 'D:/portal'},
+            )
+            assert project.status_code == 201, project.text
+            assert project.json()['key'] == 'portal'
+            assert any(p['key'] == 'portal' for p in client.get('/api/projects').json())
+            home = client.get('/')
+            assert home.status_code == 200 and 'Portal' in home.text
+            assert client.post(
+                '/api/projects', json={'key': 'portal', 'name': 'Duplicate'}
+            ).status_code == 400
+            for key in ('Bad Key', '-dash', ''):
+                assert client.post(
+                    '/api/projects', json={'key': key, 'name': 'Invalid'}
+                ).status_code == 400
+            assert client.post(
+                '/api/projects', json={'key': 'blank-name', 'name': '   '}
+            ).status_code == 400
+            patched = client.patch('/api/projects/portal', json={'repo': 'D:/new-portal'})
+            assert patched.status_code == 200, patched.text
+            assert patched.json()['name'] == 'Portal'
+            assert client.patch(
+                '/api/projects/nope', json={'name': 'Missing'}
+            ).status_code == 404
+            db.create_project('delete-me', 'Delete me', db_path=db.DB_PATH)
+            deleted = client.delete('/api/projects/delete-me')
+            assert deleted.status_code == 200
+            assert deleted.json() == {'deleted': 'delete-me'}
+            db.create_bug('aladdin', 'Attached bug', 'tester', db_path=db.DB_PATH)
+            assert client.delete('/api/projects/aladdin').status_code == 400
+
             created = client.post("/api/bugs", data=form(), files=[("files", ("screen.png", b"png", "image/png"))])
             assert created.status_code == 201, created.text
             bug_id = created.json()["id"]
@@ -48,6 +84,7 @@ def main():
         print("test_bugreport.py OK")
     finally:
         db.DB_PATH, db.UPLOAD_DIR = old_db_path, old_upload_dir
+        db.CONFIG_PATH = old_config_path
         shutil.rmtree(root, ignore_errors=True)
 
 
