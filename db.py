@@ -352,7 +352,11 @@ def update_attachment(att_id, filename=None, state=None, size_bytes=None, kind=N
     if not sets:
         return
     with _tx(db_path) as conn:
-        conn.execute(f"UPDATE attachments SET {', '.join(sets)} WHERE id=:id", params)
+        cur = conn.execute(f"UPDATE attachments SET {', '.join(sets)} WHERE id=:id", params)
+        # 背景轉檔完成／失敗都靠這裡回寫 state。id 不存在時不能靜默成功，
+        # 否則附件會永遠卡在 processing 而沒人知道為什麼。
+        if cur.rowcount == 0:
+            raise NotFound(f"找不到附件 #{att_id}")
 
 
 # ---------------------------------------------------------------- 自檢

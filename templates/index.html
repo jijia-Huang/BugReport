@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BUG 回報工具</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <h1>BUG 回報</h1>
+      <div class="filters">
+        <select id="filter-project" aria-label="專案">
+          <option value="">全部專案</option>
+          {% for project in projects %}
+          <option value="{{ project.key }}">{{ project.name }}</option>
+          {% endfor %}
+        </select>
+        <select id="filter-status" aria-label="狀態">
+          <option value="">全部狀態</option>
+          {% for key, label in statuses.items() %}
+          <option value="{{ key }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+        <input id="filter-q" type="search" placeholder="搜尋標題或內容">
+      </div>
+      <button id="new-bug" type="button">＋ 回報 BUG</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="list-view">
+      <div id="list-message" class="message"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>編號</th><th>狀態</th><th>標題</th><th>標籤</th>
+            <th>回報人</th><th>更新時間</th><th class="num">附件</th><th class="num">留言</th>
+          </tr></thead>
+          <tbody id="bug-list"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="report-view" class="panel hidden">
+      <div class="panel-title"><h2>回報 BUG</h2><button class="link-button" data-close="report-view">取消</button></div>
+      <form id="report-form">
+        <label>專案<select name="project" required>
+          {% for project in projects %}<option value="{{ project.key }}">{{ project.name }}</option>{% endfor %}
+        </select></label>
+        <label>標題<input name="title" required maxlength="200" placeholder="一句話說明問題"></label>
+        <label>內容<textarea name="body" rows="7" placeholder="怎麼重現？預期是什麼、實際是什麼？"></textarea></label>
+        <label>標籤<input name="tags" placeholder="逗號分隔，例如：UI,數值,音效"></label>
+        <label>回報人<input id="reporter" name="reporter" required placeholder="你的名字"></label>
+        <label>圖片或影片<input name="files" type="file" multiple accept="image/*,video/*">
+          <span class="hint">影片會自動壓縮並抽出關鍵幀，上傳後需要等一下才看得到</span>
+        </label>
+        <div class="form-actions"><button id="submit-bug" type="submit">送出回報</button><span id="upload-message" class="inline-msg"></span></div>
+      </form>
+    </section>
+
+    <section id="detail-view" class="panel hidden">
+      <div class="panel-title"><h2 id="detail-title"></h2><button class="link-button" data-close="detail-view">返回清單</button></div>
+      <div id="detail-content"></div>
+    </section>
+  </main>
+
+  <script>
+    // 狀態標籤的單一來源：由 app.py 從 db.STATUS_LABELS 注入，前端不另寫一份。
+    window.STATUS_LABELS = {{ statuses | tojson }};
+  </script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

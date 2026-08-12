@@ -1,0 +1,55 @@
+from pathlib import Path
+import shutil
+import uuid
+
+from fastapi.testclient import TestClient
+
+import db
+
+
+def form(project="aladdin", title="輪盤跳電", reporter="小王", **extra):
+    data = {"project": project, "title": title, "body": "重現步驟", "tags": "UI,問題", "reporter": reporter}
+    data.update(extra)
+    return data
+
+
+def main():
+    old_db_path, old_upload_dir = db.DB_PATH, db.UPLOAD_DIR
+    root = Path(__file__).parent / f".test-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        db.DB_PATH = root / "bugs.db"
+        db.UPLOAD_DIR = root / "uploads"
+        import app as web
+        with TestClient(web.app) as client:
+            created = client.post("/api/bugs", data=form(), files=[("files", ("screen.png", b"png", "image/png"))])
+            assert created.status_code == 201, created.text
+            bug_id = created.json()["id"]
+            assert client.get("/api/bugs").json()[0]["status"] == "open"
+            changed = client.patch(f"/api/bugs/{bug_id}", json={"status": "fixed", "author": "小李", "note": "已修正"})
+            assert changed.status_code == 200, changed.text
+            details = client.get(f"/api/bugs/{bug_id}").json()
+            assert any(f"{db.STATUS_LABELS['open']} → {db.STATUS_LABELS['fixed']}" in item["body"] for item in details["comments"])
+            comment = client.post(f"/api/bugs/{bug_id}/comments", json={"author": "小王", "body": "收到，謝謝"})
+            assert comment.status_code == 200, comment.text
+            assert any(item["body"] == "收到，謝謝" for item in comment.json()["comments"])
+            assert client.post("/api/bugs", data=form(project="nope")).status_code == 400
+            assert client.patch(f"/api/bugs/{bug_id}", json={"status": "done", "author": "小李"}).status_code == 400
+            assert client.post("/api/bugs", data=form(title="   ")).status_code == 400
+            traversal = client.post("/api/bugs", data=form(title="路徑測試"), files=[("files", ("../../evil.png", b"png", "image/png"))])
+            assert traversal.status_code == 201, traversal.text
+            traversal_bug = db.get_bug(traversal.json()["id"])
+            filename = traversal_bug["attachments"][0]["filename"]
+            assert filename == "evil.png" and Path(filename).name == filename
+            assert (db.UPLOAD_DIR / str(traversal_bug["id"]) / filename).is_file()
+            assert client.post("/api/bugs", data=form(title="格式測試"), files=[("files", ("bad.exe", b"MZ", "application/octet-stream"))]).status_code == 400
+            assert client.get("/api/bugs/999").status_code == 404
+        print("SKIP ffmpeg tests: 轉檔依賴外部 ffmpeg，避免測試啟動實際轉檔。")
+        print("test_bugreport.py OK")
+    finally:
+        db.DB_PATH, db.UPLOAD_DIR = old_db_path, old_upload_dir
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
