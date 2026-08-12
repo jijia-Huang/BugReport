@@ -83,7 +83,24 @@ def main():
             filename = traversal_bug["attachments"][0]["filename"]
             assert filename == "evil.png" and Path(filename).name == filename
             assert (db.UPLOAD_DIR / str(traversal_bug["id"]) / filename).is_file()
-            assert client.post("/api/bugs", data=form(title="格式測試"), files=[("files", ("bad.exe", b"MZ", "application/octet-stream"))]).status_code == 400
+            # 非媒體格式要能上傳，且分類正確（doc = Claude 讀得懂的文字檔）
+            docs = client.post("/api/bugs", data=form(title="附件格式測試"), files=[
+                ("files", ("packet.json", b'{"spin": 1}', "application/json")),
+                ("files", ("note.md", "# 重現步驟\n1. 轉三次".encode("utf-8"), "text/markdown")),
+                ("files", ("game.log", b"ERROR reel stuck", "text/plain")),
+                ("files", ("spec.pdf", b"%PDF-1.4", "application/pdf")),
+            ])
+            assert docs.status_code == 201, docs.text
+            kinds = {a["filename"]: a["kind"] for a in docs.json()["attachments"]}
+            assert kinds == {"packet.json": "doc", "note.md": "doc",
+                             "game.log": "doc", "spec.pdf": "file"}, kinds
+
+            # 可執行檔與會執行 script 的格式一律擋掉（.svg/.html 從同源送出等於儲存型 XSS）
+            for bad in ("bad.exe", "bad.bat", "bad.ps1", "bad.jar",
+                        "bad.html", "bad.svg", "noextension"):
+                blocked = client.post("/api/bugs", data=form(title="擋擋看"),
+                                      files=[("files", (bad, b"x", "application/octet-stream"))])
+                assert blocked.status_code == 400, f"{bad} 應該被擋掉，實際 {blocked.status_code}"
             # 沒選檔案也要能送出。完全不帶 files 欄位：
             no_files = client.post("/api/bugs", data=form(title="無附件：不帶 files"))
             assert no_files.status_code == 201, no_files.text

@@ -30,9 +30,33 @@ STATUS_LABELS = {
     "wontfix": "不修",
 }
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
-ALLOWED_EXTS = IMAGE_EXTS | VIDEO_EXTS
+
+# 文字／資料類 —— Claude 可以直接 Read。企劃丟 log、封包 dump、設定檔上來時
+# 這些是修 bug 最有用的東西，比截圖更精確。
+TEXT_EXTS = {
+    ".txt", ".md", ".json", ".jsonl", ".csv", ".tsv", ".log", ".xml", ".yaml", ".yml",
+    ".ini", ".cfg", ".conf", ".properties", ".env",
+    ".lua", ".ts", ".tsx", ".js", ".jsx", ".py", ".cs", ".cpp", ".h", ".java", ".sql",
+    ".css", ".scss", ".sh", ".diff", ".patch", ".atlas",
+}
+
+# 二進位文件與壓縮檔 —— 存得下、載得回來，但 Claude 讀不了內容
+BINARY_DOC_EXTS = {
+    ".pdf", ".zip", ".7z", ".rar", ".gz", ".tar",
+    ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt",
+    ".skel", ".prefab", ".fbx", ".psd", ".wav", ".mp3", ".ogg",
+}
+
+# 刻意不放行的三類，別為了方便就加進去：
+#   1. 可執行檔／安裝檔／腳本宿主（.exe .msi .bat .cmd .ps1 .vbs .reg .lnk .jar …）
+#      —— 伺服器不會執行它們，但下載後雙擊就跑，沒必要用 BUG 附件當散佈途徑。
+#   2. .html / .htm / .xhtml / .svg —— 由我們自己的網域送出時會執行 script
+#      （SVG 裡可以塞 JS），等於在同源上開一個儲存型 XSS。真的需要的話要先改成
+#      強制 Content-Disposition: attachment 再放行，不要只把副檔名加上去。
+#   3. 沒有副檔名的檔案 —— 無法判斷型別，也不會有人真的需要。
+ALLOWED_EXTS = IMAGE_EXTS | VIDEO_EXTS | TEXT_EXTS | BINARY_DOC_EXTS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS bugs (
@@ -262,12 +286,19 @@ def safe_filename(name: str) -> str:
 
 
 def classify(filename: str) -> str:
-    """副檔名 -> kind。frame（影片抽幀）由 media.py 明確指定，不從副檔名推。"""
+    """
+    副檔名 -> kind：image / video / doc（文字類，Claude 可 Read）/ file（二進位）/ other。
+    frame（影片抽幀）由 media.py 明確指定，不從副檔名推。
+    """
     ext = Path(filename).suffix.lower()
     if ext in IMAGE_EXTS:
         return "image"
     if ext in VIDEO_EXTS:
         return "video"
+    if ext in TEXT_EXTS:
+        return "doc"
+    if ext in BINARY_DOC_EXTS:
+        return "file"
     return "other"
 
 
@@ -556,7 +587,14 @@ def _selftest() -> None:
             raise AssertionError("不存在的 id 應該拋 NotFound")
 
         assert classify("a.PNG") == "image" and classify("a.mp4") == "video"
-        assert classify("a.txt") == "other"
+        assert classify("a.txt") == "doc" and classify("packet.json") == "doc"
+        assert classify("game.log") == "doc" and classify("SpinAck.lua") == "doc"
+        assert classify("spec.pdf") == "file" and classify("assets.zip") == "file"
+        assert classify("weird.xyz") == "other"
+        # 這幾類刻意不放行，改動白名單時這幾條會擋住手滑
+        for banned in ("a.exe", "a.bat", "a.ps1", "a.msi", "a.vbs", "a.reg", "a.lnk", "a.jar",
+                       "a.html", "a.htm", "a.svg", "a.xhtml", "noext"):
+            assert Path(banned).suffix.lower() not in ALLOWED_EXTS, f"{banned} 不該被放行"
 
         # ---- 專案 CRUD ----
         create_project("aladdin2", " Aladdin 2 ", "D:/TMD/Aladdin2", db_path=p)

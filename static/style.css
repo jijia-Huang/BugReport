@@ -266,6 +266,15 @@ textarea { resize: vertical; }
 /* 一定要標明哪個是原始影片、哪個是自動抽的關鍵幀，不然三張長得一樣分不出來 */
 .att-label { font-size: 12px; color: var(--ink-soft); margin-top: 6px; word-break: break-all; }
 .att-label b { color: var(--ink); font-weight: 600; }
+/* 非媒體附件（log / json / pdf / zip…）的卡片 */
+.file-card {
+  height: 76px; display: grid; place-items: center; gap: 2px; border-radius: 4px;
+  background: var(--field-bg); border: 1px solid var(--line); text-decoration: none;
+}
+.file-card:hover { border-color: var(--accent); }
+.file-ext { font-size: 17px; font-weight: 700; color: var(--accent); letter-spacing: .5px; }
+.file-size { font-size: 11px; color: var(--ink-soft); }
+
 .attachment.state { display: grid; place-items: center; min-height: 120px; text-align: center; color: var(--ink-soft); font-size: 14px; }
 .attachment.state.failed { color: var(--danger); }
 

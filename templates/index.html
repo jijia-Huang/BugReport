@@ -69,9 +69,11 @@
         <label>內容<textarea name="body" rows="7" placeholder="怎麼重現？預期是什麼、實際是什麼？"></textarea></label>
         <label>標籤<input name="tags" placeholder="逗號分隔，例如：UI,數值,音效"></label>
         <label>回報人<input id="reporter" name="reporter" required placeholder="你的名字"></label>
-        <label>圖片或影片<input id="report-files" name="files" type="file" multiple accept="image/*,video/*">
+        <label>附件<input id="report-files" name="files" type="file" multiple>
           <span class="hint">
-            <b>截圖可以直接按 Ctrl+V 貼上</b>（Win+Shift+S 截完就貼，不必先存檔），也可以把檔案拖進來。
+            <b>截圖可以直接按 Ctrl+V 貼上</b>（Win+Shift+S 截完就貼，不必先存檔），也可以把檔案拖進來。<br>
+            圖片、影片、以及 log／json／md／csv／lua 等文字檔和 pdf／zip 都可以。
+            <b>文字檔特別有用</b> —— Claude 讀得懂內容，通常比截圖更精確。<br>
             影片會自動壓縮並抽出關鍵幀，上傳後需要等一下才看得到。
           </span>
         </label>

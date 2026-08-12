@@ -49,19 +49,28 @@ def _bug_with_label(bug: dict) -> dict:
 
 def _split_attachments(bug_id: int, attachments: list) -> dict:
     """
-    分成三堆是給 AI 看的：它讀得了 jpg/png，讀不了 mp4。
-    影片抽出的 frame 歸到 images，那正是讓影片內容變成 AI 讀得到的東西。
+    照「AI 能不能讀」分堆，這是這支 CLI 最重要的一件事：
+      images  jpg/png，以及影片抽出的 frame  -> 用 Read 打開
+      texts   log/json/lua/md 等文字檔        -> 用 Read 打開（常比截圖更精確）
+      videos  mp4                             -> 讀不了，改看同一筆的 frame
+      files   pdf/zip/xlsx 等二進位            -> 讀不了，只能請人看
     """
-    images, videos, pending = [], [], []
+    images, videos, texts, files, pending = [], [], [], [], []
     for att in attachments:
         kind, state = att["kind"], att["state"]
+        path = str(db.attachment_path(bug_id, att["filename"]))
         if state != "ready":
             pending.append(dict(att))
         elif kind in ("image", "frame"):
-            images.append(str(db.attachment_path(bug_id, att["filename"])))
+            images.append(path)
         elif kind == "video":
-            videos.append(str(db.attachment_path(bug_id, att["filename"])))
-    return {"images": images, "videos": videos, "pending": pending}
+            videos.append(path)
+        elif kind == "doc":
+            texts.append(path)
+        else:
+            files.append(path)
+    return {"images": images, "texts": texts, "videos": videos,
+            "files": files, "pending": pending}
 
 
 def _show_json(bug: dict) -> None:
@@ -248,16 +257,22 @@ def _selftest() -> None:
         assert any(b["id"] == open_id for b in all_open)
 
         vid_id = db.create_bug("g1", "video bug", "tester", db_path=db_path)
-        db.add_attachment(vid_id, "clip.mp4", "video", db_path=db_path)
-        db.add_attachment(vid_id, "shot.png", "image", db_path=db_path)
-        db.add_attachment(vid_id, "frame_001.jpg", "frame", db_path=db_path)
+        for name, kind in (("clip.mp4", "video"), ("shot.png", "image"),
+                           ("frame_001.jpg", "frame"), ("game.log", "doc"),
+                           ("packet.json", "doc"), ("spec.pdf", "file")):
+            db.add_attachment(vid_id, name, kind, db_path=db_path)
         db.add_attachment(vid_id, "processing.mov", "video", state="processing", db_path=db_path)
         bug = db.get_bug(vid_id, db_path=db_path)
         split = _split_attachments(vid_id, bug["attachments"])
         assert len(split["images"]) == 2, split["images"]
         assert all("frame_001.jpg" in p or "shot.png" in p for p in split["images"])
         assert len(split["videos"]) == 1 and split["videos"][0].endswith("clip.mp4")
+        # 文字檔要和二進位分開 —— AI 讀得了前者，讀不了後者
+        assert sorted(p.rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for p in split["texts"]) \
+               == ["game.log", "packet.json"], split["texts"]
+        assert len(split["files"]) == 1 and split["files"][0].endswith("spec.pdf")
         assert len(split["pending"]) == 1 and split["pending"][0]["filename"] == "processing.mov"
+        assert all(p not in split["images"] for p in split["texts"])
 
         class Args:
             id = open_id

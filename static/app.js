@@ -1,7 +1,22 @@
 // 狀態標籤來自 index.html 注入的 window.STATUS_LABELS（源頭是 db.STATUS_LABELS）。
 // 不要在這裡另寫一份中文標籤 —— 網頁和 CLI 對同一個狀態叫不同名字是踩過的坑。
 const STATUS_LABELS = window.STATUS_LABELS || {};
-const KIND_LABELS = { image: "截圖", video: "影片", frame: "關鍵幀", other: "檔案" };
+const KIND_LABELS = {
+  image: "截圖", video: "影片", frame: "關鍵幀",
+  doc: "文字檔（Claude 讀得懂）", file: "檔案", other: "檔案",
+};
+
+function sizeText(bytes) {
+  if (!bytes) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function extOf(filename) {
+  const dot = filename.lastIndexOf(".");
+  return dot > 0 ? filename.slice(dot + 1).toUpperCase() : "檔案";
+}
 
 const $ = (id) => document.getElementById(id);
 let currentBugId = null;
@@ -188,10 +203,20 @@ function attachmentView(attachment, frameIndex) {
     video.src = attachment.url;
     box.appendChild(video);
   } else {
-    const link = document.createElement("a");
-    link.href = attachment.url;
-    link.textContent = attachment.filename;
-    box.appendChild(link);
+    // 非媒體檔案：給一張看得懂的卡片（副檔名 + 大小 + 開啟／下載），不要只丟一條裸連結
+    const card = document.createElement("a");
+    card.className = "file-card";
+    card.href = attachment.url;
+    card.target = "_blank";
+    card.rel = "noopener";
+    const badge = document.createElement("span");
+    badge.className = "file-ext";
+    badge.textContent = extOf(attachment.filename);
+    const size = document.createElement("span");
+    size.className = "file-size";
+    size.textContent = sizeText(attachment.bytes);
+    card.append(badge, size);
+    box.appendChild(card);
   }
 
   // 三張抽幀長得很像，不標就分不出哪個是原始影片、哪個是自動抽出來的
@@ -577,7 +602,7 @@ function renderAttachPreview() {
     } else {
       const mark = document.createElement("div");
       mark.className = "video-mark";
-      mark.textContent = "影片";
+      mark.textContent = file.type.startsWith("video/") ? "影片" : extOf(file.name);
       item.appendChild(mark);
     }
 
