@@ -84,6 +84,31 @@ def main():
             assert filename == "evil.png" and Path(filename).name == filename
             assert (db.UPLOAD_DIR / str(traversal_bug["id"]) / filename).is_file()
             assert client.post("/api/bugs", data=form(title="格式測試"), files=[("files", ("bad.exe", b"MZ", "application/octet-stream"))]).status_code == 400
+            # 沒選檔案也要能送出。完全不帶 files 欄位：
+            no_files = client.post("/api/bugs", data=form(title="無附件：不帶 files"))
+            assert no_files.status_code == 201, no_files.text
+            assert no_files.json()["attachments"] == []
+
+            # 瀏覽器對「沒選檔案」的 file input 仍會送出一個 filename="" 的空 part。
+            # 這裡必須手組 multipart —— httpx 的 files= 在 filename 為空字串時不會輸出
+            # filename 屬性，那個 part 會被當成普通文字欄位（422），無法重現瀏覽器行為。
+            boundary = "----testboundary"
+            def part(name, value):
+                return f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+            body = "".join([
+                part("project", "aladdin"),
+                part("title", "無附件：空的 file part"),
+                part("reporter", "小王"),
+                f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename=""\r\n'
+                f'Content-Type: application/octet-stream\r\n\r\n\r\n',
+                f'--{boundary}--\r\n',
+            ]).encode("utf-8")
+            empty_part = client.post(
+                "/api/bugs", content=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert empty_part.status_code == 201, f"空 file part -> {empty_part.status_code} {empty_part.text}"
+            assert empty_part.json()["attachments"] == [], "空 file part 不該產生附件"
             assert client.get("/api/bugs/999").status_code == 404
         print("SKIP ffmpeg tests: 轉檔依賴外部 ffmpeg，避免測試啟動實際轉檔。")
         print("test_bugreport.py OK")

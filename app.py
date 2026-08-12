@@ -208,7 +208,10 @@ async def create_bug(
     reporter: str = Form(...),
     files: Optional[List[UploadFile]] = File(None),
 ):
-    uploads = files or []
+    # 沒選檔案的 file input，瀏覽器（new FormData(form)）仍然會送出一個 filename="" 的
+    # 空 part。不濾掉的話副檔名白名單會把它當成不支援的格式，整筆回報被 400 擋掉 ——
+    # 也就是「沒有圖片影片就送不出去」。
+    uploads = [f for f in (files or []) if (f.filename or "").strip()]
     try:
         _check_project(project)
         _validate_uploads(uploads)
