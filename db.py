@@ -198,6 +198,8 @@ def update_project(key, name=None, repo=None, db_path=None) -> None:
         sets.append("repo=:repo")
         params["repo"] = repo.strip()
     if not sets:
+        _require_row("SELECT 1 FROM projects WHERE key=?", (key,),
+                     f"找不到專案 {key!r}", db_path)
         return
     with _tx(db_path) as conn:
         cur = conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE key=:key", params)
@@ -320,6 +322,13 @@ def get_bug(bug_id: int, db_path=None) -> dict:
     return bug
 
 
+def _require_row(conn_sql: str, args: tuple, missing: str, db_path=None) -> None:
+    """給「沒有欄位要更新」的路徑用：確認目標存在，不存在就拋 NotFound。"""
+    with _tx(db_path) as conn:
+        if conn.execute(conn_sql, args).fetchone() is None:
+            raise NotFound(missing)
+
+
 def attachment_path(bug_id: int, filename: str) -> Path:
     """附件的絕對路徑。CLI 的 --json 靠這個給 Claude 可直接 Read 的路徑。"""
     return UPLOAD_DIR / str(bug_id) / filename
@@ -411,6 +420,10 @@ def update_bug(bug_id, title=None, body=None, tags=None, db_path=None) -> None:
         sets.append("tags=:tags")
         params["tags"] = normalize_tags(tags)
     if not sets:
+        # 沒有要改的欄位也不能靜默成功 —— 契約說不存在就拋 NotFound，
+        # 否則打錯 id 的呼叫端會以為改成功了。
+        _require_row("SELECT 1 FROM bugs WHERE id=?", (bug_id,),
+                     f"找不到 BUG #{bug_id}", db_path)
         return
     sets.append("updated_at=:ts")
     params["ts"] = now()
@@ -436,6 +449,8 @@ def update_attachment(att_id, filename=None, state=None, size_bytes=None, kind=N
             sets.append(f"{col}=:{col}")
             params[col] = val
     if not sets:
+        _require_row("SELECT 1 FROM attachments WHERE id=?", (att_id,),
+                     f"找不到附件 #{att_id}", db_path)
         return
     with _tx(db_path) as conn:
         cur = conn.execute(f"UPDATE attachments SET {', '.join(sets)} WHERE id=:id", params)
@@ -539,12 +554,20 @@ def _selftest() -> None:
                 pass
             else:
                 raise AssertionError("應該要拒絕的專案操作卻通過了")
-        try:
-            update_project("nope", name="x", db_path=p)
-        except NotFound:
-            pass
-        else:
-            raise AssertionError("不存在的專案應該拋 NotFound")
+        # 不存在就要拋 NotFound —— 連「沒有欄位要改」的空呼叫也不能靜默成功，
+        # 否則打錯 key 的呼叫端會以為改成功了（Codex 在 code review 抓到的）
+        for missing_call in (lambda: update_project("nope", name="x", db_path=p),
+                             lambda: update_project("nope", db_path=p),
+                             lambda: update_bug(9999, db_path=p),
+                             lambda: update_attachment(9999, db_path=p)):
+            try:
+                missing_call()
+            except NotFound:
+                pass
+            else:
+                raise AssertionError("目標不存在時應該拋 NotFound")
+        # 存在但沒欄位要改：安靜成功，不該拋
+        update_project("boxer2", db_path=p)
 
         # 沒 BUG 的可以刪
         delete_project("aladdin2", db_path=p)
