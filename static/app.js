@@ -293,34 +293,64 @@ function statusEditor(bug) {
   });
   select.value = bug.status;
 
+  // 改下拉不會直接送出，要按確認。滑鼠滾輪滑過 select 在某些瀏覽器就會改值，
+  // 沒有這道確認很容易誤觸。
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.textContent = "確認變更";
+  confirm.disabled = true;
+
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "link-button hidden";
+  cancel.textContent = "取消";
+
   const msg = document.createElement("span");
   msg.className = "inline-msg";
 
-  select.onchange = async () => {
+  function refresh() {
+    const changed = select.value !== bug.status;
+    confirm.disabled = !changed;
+    confirm.textContent = changed
+      ? `確認改為「${STATUS_LABELS[select.value] || select.value}」`
+      : "確認變更";
+    cancel.classList.toggle("hidden", !changed);
+    setMessage(msg, changed ? "尚未儲存，按確認才會送出" : "");
+  }
+
+  select.onchange = refresh;
+
+  cancel.onclick = () => {
+    select.value = bug.status;
+    refresh();
+  };
+
+  confirm.onclick = async () => {
     // 操作人不再讓人填，用開頭記住的名字。沒有的話跳身分詢問。
     const name = needName();
-    if (!name) {
-      select.value = bug.status;
-      return;
-    }
+    if (!name) return;
+    const target = select.value;
+    if (target === bug.status) return;
+    confirm.disabled = true;
     select.disabled = true;
+    setMessage(msg, "儲存中…");
     try {
       await request(`/api/bugs/${bug.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: select.value, author: name }),
+        body: JSON.stringify({ status: target, author: name }),
       });
       await openDetail(bug.id);
       await loadList();
     } catch (error) {
       // 不用 alert：瀏覽器 modal 會卡住整個頁面，訊息就地顯示
       setMessage(msg, `更新失敗：${error.message}`, "error");
-      select.value = bug.status;
       select.disabled = false;
+      confirm.disabled = false;
     }
   };
 
-  box.append(statusLabel, select, msg);
+  box.append(statusLabel, select, confirm, cancel, msg);
   return box;
 }
 
