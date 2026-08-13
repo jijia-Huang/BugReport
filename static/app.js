@@ -82,12 +82,57 @@ function setMessage(el, text, kind) {
   el.className = `inline-msg${kind ? " " + kind : ""}`;
 }
 
+/* ---------------------------------------------------------------- 身分
+   開頭問一次就記住。回報／留言／改狀態都用這個名字，不再逐張表單要人填。
+   內網信任環境，這只是「誰做的」的標記，不是驗證。 */
+
 function savedName() {
   return localStorage.getItem("bugreport-reporter") || "";
 }
 
 function rememberName(name) {
   if (name && name.trim()) localStorage.setItem("bugreport-reporter", name.trim());
+}
+
+function paintWhoami() {
+  const name = savedName();
+  const button = $("whoami");
+  button.textContent = name || "設定名字";
+  button.title = name ? `目前是「${name}」，點一下換人` : "還沒設定名字，點一下設定";
+}
+
+function openNameGate() {
+  $("name-input").value = savedName();
+  setMessage($("name-msg"), "");
+  $("name-gate").classList.remove("hidden");
+  $("name-input").focus();
+  $("name-input").select();
+}
+
+function closeNameGate() {
+  $("name-gate").classList.add("hidden");
+}
+
+$("name-form").onsubmit = (event) => {
+  event.preventDefault();
+  const name = $("name-input").value.trim();
+  if (!name) {
+    setMessage($("name-msg"), "還是要有個名字，程式才知道是誰回報的", "error");
+    return;
+  }
+  rememberName(name);
+  paintWhoami();
+  closeNameGate();
+  route();          // 重新畫目前的畫面，讓帶入名字的地方跟著更新
+};
+
+$("whoami").onclick = openNameGate;
+
+// 名字不存在時擋下動作並要求先設定。回傳名字或 null。
+function needName() {
+  const name = savedName();
+  if (!name) openNameGate();
+  return name || null;
 }
 
 async function request(url, options) {
@@ -248,29 +293,18 @@ function statusEditor(bug) {
   });
   select.value = bug.status;
 
-  const authorLabel = document.createElement("label");
-  authorLabel.htmlFor = "detail-author";
-  authorLabel.textContent = "操作人";
-  const author = document.createElement("input");
-  author.id = "detail-author";
-  author.placeholder = "你的名字";
-  author.value = savedName();
-
   const msg = document.createElement("span");
   msg.className = "inline-msg";
 
   select.onchange = async () => {
-    const name = author.value.trim();
+    // 操作人不再讓人填，用開頭記住的名字。沒有的話跳身分詢問。
+    const name = needName();
     if (!name) {
-      // 不用 alert：瀏覽器 modal 會卡住整個頁面，訊息就地顯示
-      setMessage(msg, "請先填操作人", "error");
       select.value = bug.status;
-      author.focus();
       return;
     }
     select.disabled = true;
     try {
-      rememberName(name);
       await request(`/api/bugs/${bug.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -279,13 +313,14 @@ function statusEditor(bug) {
       await openDetail(bug.id);
       await loadList();
     } catch (error) {
+      // 不用 alert：瀏覽器 modal 會卡住整個頁面，訊息就地顯示
       setMessage(msg, `更新失敗：${error.message}`, "error");
       select.value = bug.status;
       select.disabled = false;
     }
   };
 
-  box.append(statusLabel, select, authorLabel, author, msg);
+  box.append(statusLabel, select, msg);
   return box;
 }
 
@@ -314,12 +349,9 @@ function commentList(bug) {
 
   const form = document.createElement("form");
   form.id = "comment-form";
-  const author = document.createElement("input");
-  author.placeholder = "留言人";
-  author.value = savedName();
   const body = document.createElement("textarea");
   body.rows = 3;
-  body.placeholder = "新增留言";
+  body.placeholder = `以「${savedName() || "？"}」的身分留言…`;
   const actions = document.createElement("div");
   actions.className = "form-actions";
   const button = document.createElement("button");
@@ -328,21 +360,23 @@ function commentList(bug) {
   const msg = document.createElement("span");
   msg.className = "inline-msg";
   actions.append(button, msg);
-  form.append(author, body, actions);
+  form.append(body, actions);
 
   form.onsubmit = async (event) => {
     event.preventDefault();
-    if (!author.value.trim() || !body.value.trim()) {
-      setMessage(msg, "留言人和內容都要填", "error");
+    // 留言人用開頭記住的名字，不再讓人填
+    const name = needName();
+    if (!name) return;
+    if (!body.value.trim()) {
+      setMessage(msg, "留言內容不能空白", "error");
       return;
     }
     button.disabled = true;
     try {
-      rememberName(author.value);
       await request(`/api/bugs/${bug.id}/comments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ author: author.value, body: body.value }),
+        body: JSON.stringify({ author: name, body: body.value }),
       });
       await openDetail(bug.id);
       await loadList();
@@ -661,6 +695,7 @@ reportForm.addEventListener("drop", (event) => {
 /* ---------------------------------------------------------------- 綁定 */
 
 $("new-bug").onclick = () => {
+  if (!needName()) return;   // 不知道是誰就先問，別讓人填完一整張表才發現
   if (location.hash) { history.replaceState(null, "", location.pathname); }
   $("reporter").value = savedName();
   setMessage($("upload-message"), "");
@@ -722,10 +757,12 @@ $("report-form").onsubmit = async (event) => {
   const form = event.currentTarget;
   const button = $("submit-bug");
   const msg = $("upload-message");
+  const name = needName();
+  if (!name) return;
+  form.reporter.value = name;      // hidden 欄位，送出前才確定填的是最新的名字
   button.disabled = true;
   setMessage(msg, "上傳中，請稍候…");
   try {
-    rememberName(form.reporter.value);
     const bug = await request("/api/bugs", { method: "POST", body: new FormData(form) });
     form.reset();
     setAttachFiles([]);               // form.reset() 清掉 input.files，預覽要自己清
@@ -739,4 +776,7 @@ $("report-form").onsubmit = async (event) => {
   }
 };
 
+paintWhoami();
+// 第一次打開（或清過瀏覽器資料）就先問名字，不要等到填完表單才發現
+if (!savedName()) openNameGate();
 route();

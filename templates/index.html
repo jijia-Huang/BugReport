@@ -33,12 +33,26 @@
         <input id="filter-q" type="search" placeholder="搜尋標題或內容">
       </div>
       <div class="topbar-actions">
+        <button id="whoami" class="ghost-button" type="button" title="點一下換人"></button>
         <button id="theme-toggle" class="ghost-button" type="button" title="切換深淺色" aria-label="切換深淺色"></button>
         <button id="manage-projects" class="ghost-button" type="button">專案</button>
         <button id="new-bug" type="button">＋ 回報 BUG</button>
       </div>
     </div>
   </header>
+
+  <!-- 第一次打開先問名字，之後回報／留言／改狀態都自動帶入，不再逐張表單填 -->
+  <div id="name-gate" class="gate hidden">
+    <div class="gate-box">
+      <h2>先告訴我你是誰</h2>
+      <p class="hint">填一次就好。之後回報 BUG、留言、改狀態都會自動用這個名字，不用再填。</p>
+      <form id="name-form">
+        <input id="name-input" placeholder="你的名字" maxlength="20" autocomplete="name" required>
+        <button type="submit">開始使用</button>
+      </form>
+      <span id="name-msg" class="inline-msg"></span>
+    </div>
+  </div>
 
   <main>
     <div id="stale-banner" class="stale-banner hidden">
@@ -68,7 +82,8 @@
         <label>標題<input name="title" required maxlength="200" placeholder="一句話說明問題"></label>
         <label>內容<textarea name="body" rows="7" placeholder="怎麼重現？預期是什麼、實際是什麼？"></textarea></label>
         <label>標籤<input name="tags" placeholder="逗號分隔，例如：UI,數值,音效"></label>
-        <label>回報人<input id="reporter" name="reporter" required placeholder="你的名字"></label>
+        <!-- 回報人不再讓使用者填：開頭問過一次就存著，這裡由 JS 帶入 -->
+        <input id="reporter" name="reporter" type="hidden">
         <label>附件<input id="report-files" name="files" type="file" multiple>
           <span class="hint">
             <b>截圖可以直接按 Ctrl+V 貼上</b>（Win+Shift+S 截完就貼，不必先存檔），也可以把檔案拖進來。<br>

@@ -174,6 +174,21 @@ tr.needs-review .title-cell { font-weight: 600; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .tag { font-size: 12px; padding: 1px 7px; border-radius: 4px; background: var(--soft); color: var(--ink-soft); }
 
+/* 第一次進來的身分詢問。蓋住整頁：沒有名字的話回報／留言／改狀態都做不了 */
+.gate {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+  background: rgb(0 0 0 / .55); padding: 20px;
+}
+.gate-box {
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 26px 28px; width: min(420px, 100%);
+  box-shadow: 0 12px 40px rgb(0 0 0 / .3);
+}
+.gate-box h2 { font-size: 19px; margin-bottom: 8px; }
+.gate-box .hint { display: block; margin-bottom: 16px; }
+#name-form { display: flex; gap: 8px; max-width: none; }
+#name-form input { flex: 1; }
+
 .message { margin: 0 0 10px; color: var(--ink-soft); }
 
 /* 改了 .py 忘記重啟時的示警。用琥珀而不是紅色：這是提醒，不是錯誤 */
