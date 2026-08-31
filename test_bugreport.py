@@ -66,9 +66,47 @@ def main():
             assert changed.status_code == 200, changed.text
             details = client.get(f"/api/bugs/{bug_id}").json()
             assert any(f"{db.STATUS_LABELS['open']} → {db.STATUS_LABELS['fixed']}" in item["body"] for item in details["comments"])
-            comment = client.post(f"/api/bugs/{bug_id}/comments", json={"author": "小王", "body": "收到，謝謝"})
+            comment = client.post(
+                f"/api/bugs/{bug_id}/comments",
+                data={"author": "小王", "body": "收到，謝謝"},
+            )
             assert comment.status_code == 200, comment.text
             assert any(item["body"] == "收到，謝謝" for item in comment.json()["comments"])
+            with_file = client.post(
+                f"/api/bugs/{bug_id}/comments",
+                data={"author": "小王", "body": "看圖"},
+                files=[("files", ("reply.png", b"png", "image/png"))],
+            )
+            assert with_file.status_code == 200, with_file.text
+            payload = with_file.json()
+            new_cmt = [c for c in payload["comments"] if c["body"] == "看圖"][-1]
+            cmt_atts = [a for a in payload["attachments"] if a["comment_id"] == new_cmt["id"]]
+            assert len(cmt_atts) == 1, cmt_atts
+            assert cmt_atts[0]["filename"] == "reply.png"
+            assert cmt_atts[0]["url"]
+            assert any(a["comment_id"] is None for a in payload["attachments"])
+            only_file = client.post(
+                f"/api/bugs/{bug_id}/comments",
+                data={"author": "小王", "body": ""},
+                files=[("files", ("shot.jpg", b"jpg", "image/jpeg"))],
+            )
+            assert only_file.status_code == 200, only_file.text
+            assert any(c["body"] == "（附件）" for c in only_file.json()["comments"])
+            empty = client.post(
+                f"/api/bugs/{bug_id}/comments",
+                data={"author": "小王", "body": ""},
+            )
+            assert empty.status_code == 400, empty.text
+            before = len(client.get(f"/api/bugs/{bug_id}").json()["comments"])
+            blocked = client.post(
+                f"/api/bugs/{bug_id}/comments",
+                data={"author": "小王", "body": "不該留下"},
+                files=[("files", ("reply.exe", b"x", "application/octet-stream"))],
+            )
+            assert blocked.status_code == 400, blocked.text
+            after = client.get(f"/api/bugs/{bug_id}").json()
+            assert len(after["comments"]) == before
+            assert not any(c["body"] == "不該留下" for c in after["comments"])
             assert client.post("/api/bugs", data=form(project="nope")).status_code == 400
             assert client.patch(f"/api/bugs/{bug_id}", json={"status": "done", "author": "小李"}).status_code == 400
             # status=all 是 CLI 的「不篩選」寫法，API 要接受同一個詞（不然照 CLI 習慣打 API 會 400）
@@ -127,6 +165,33 @@ def main():
             assert empty_part.status_code == 201, f"空 file part -> {empty_part.status_code} {empty_part.text}"
             assert empty_part.json()["attachments"] == [], "空 file part 不該產生附件"
             assert client.get("/api/bugs/999").status_code == 404
+
+            # 留言影片抽幀要繼承 comment_id。mock _run，不要真的啟動 ffmpeg。
+            import media
+            class _FakeRun:
+                stdout = "2.0"
+            def _fake_run(command):
+                out = Path(command[-1])
+                if out.suffix.lower() in {".mp4", ".jpg"}:
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_bytes(b"x")
+                return _FakeRun()
+            old_run = media._run
+            media._run = _fake_run
+            try:
+                video_cmt = client.post(
+                    f"/api/bugs/{bug_id}/comments",
+                    data={"author": "小王", "body": "看影片"},
+                    files=[("files", ("clip.mp4", b"fake-mp4", "video/mp4"))],
+                )
+                assert video_cmt.status_code == 200, video_cmt.text
+                got = client.get(f"/api/bugs/{bug_id}").json()
+                cmt = [c for c in got["comments"] if c["body"] == "看影片"][-1]
+                frames = [a for a in got["attachments"] if a["kind"] == "frame"]
+                assert frames, got["attachments"]
+                assert all(a["comment_id"] == cmt["id"] for a in frames), frames
+            finally:
+                media._run = old_run
         print("SKIP ffmpeg tests: 轉檔依賴外部 ffmpeg，避免測試啟動實際轉檔。")
         print("test_bugreport.py OK")
     finally:

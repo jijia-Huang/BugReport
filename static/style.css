@@ -294,6 +294,7 @@ textarea { resize: vertical; }
 .attachment.state.failed { color: var(--danger); }
 
 .comment { padding: 11px 0; border-bottom: 1px solid var(--line-soft); }
+.comment .attachments { margin-top: 8px; }
 .comment:last-of-type { border-bottom: 0; }
 .comment-meta { color: var(--ink-soft); font-size: 13px; margin-bottom: 2px; }
 .comment-meta .who { font-weight: 600; color: var(--ink); }

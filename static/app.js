@@ -374,6 +374,17 @@ function commentList(bug) {
     body.className = "comment-body";
     body.textContent = item.body;
     comment.append(meta, body);
+    const commentAtts = (bug.attachments || []).filter((a) => a.comment_id === item.id);
+    if (commentAtts.length) {
+      const grid = document.createElement("div");
+      grid.className = "attachments";
+      let frameIndex = 0;
+      commentAtts.forEach((att) => {
+        if (att.kind === "frame") frameIndex += 1;
+        grid.appendChild(attachmentView(att, frameIndex));
+      });
+      comment.appendChild(grid);
+    }
     section.appendChild(comment);
   });
 
@@ -382,6 +393,22 @@ function commentList(bug) {
   const body = document.createElement("textarea");
   body.rows = 3;
   body.placeholder = `以「${savedName() || "？"}」的身分留言…`;
+  const fileLabel = document.createElement("label");
+  fileLabel.append("附件");
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.multiple = true;
+  fileInput.id = "comment-files";
+  fileInput.name = "files";
+  const hint = document.createElement("span");
+  hint.className = "hint";
+  hint.innerHTML = "<b>截圖可以直接按 Ctrl+V 貼上</b>";
+  fileLabel.append(fileInput, hint);
+  const preview = document.createElement("div");
+  preview.id = "comment-attach-preview";
+  preview.className = "attach-preview";
+  fileInput.onchange = () => renderPreview(fileInput, preview);
+
   const actions = document.createElement("div");
   actions.className = "form-actions";
   const button = document.createElement("button");
@@ -390,24 +417,24 @@ function commentList(bug) {
   const msg = document.createElement("span");
   msg.className = "inline-msg";
   actions.append(button, msg);
-  form.append(body, actions);
+  form.append(body, fileLabel, preview, actions);
 
   form.onsubmit = async (event) => {
     event.preventDefault();
-    // 留言人用開頭記住的名字，不再讓人填
     const name = needName();
     if (!name) return;
-    if (!body.value.trim()) {
+    const files = filesOf(fileInput);
+    if (!body.value.trim() && !files.length) {
       setMessage(msg, "留言內容不能空白", "error");
       return;
     }
     button.disabled = true;
     try {
-      await request(`/api/bugs/${bug.id}/comments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ author: name, body: body.value }),
-      });
+      const fd = new FormData();
+      fd.append("author", name);
+      fd.append("body", body.value);
+      files.forEach((f) => fd.append("files", f));
+      await request(`/api/bugs/${bug.id}/comments`, { method: "POST", body: fd });
       await openDetail(bug.id);
       await loadList();
     } catch (error) {
@@ -436,15 +463,16 @@ function renderDetail(bug) {
   body.textContent = bug.body || "（沒有填寫內容）";
   content.appendChild(body);
 
-  if (bug.attachments.length) {
+  const bugAtts = (bug.attachments || []).filter((a) => !a.comment_id);
+  if (bugAtts.length) {
     const section = document.createElement("div");
     section.className = "detail-section";
     const heading = document.createElement("h3");
-    heading.textContent = `附件（${bug.attachments.length}）`;
+    heading.textContent = `附件（${bugAtts.length}）`;
     const grid = document.createElement("div");
     grid.className = "attachments";
     let frameIndex = 0;
-    bug.attachments.forEach((item) => {
+    bugAtts.forEach((item) => {
       if (item.kind === "frame") frameIndex += 1;
       grid.appendChild(attachmentView(item, frameIndex));
     });
@@ -477,10 +505,34 @@ async function pollDetail(id) {
   try {
     const bug = await request(`/api/bugs/${id}`);
     if (id !== currentBugId) return;
+    const draft = captureCommentDraft();
     renderDetail(bug);
+    restoreCommentDraft(draft);
     // failed 是終止狀態，不然轉檔失敗會永久輪詢
     if (!bug.attachments.some((item) => item.state === "processing")) stopPolling();
   } catch (_) { /* 下一輪重試 */ }
+}
+
+function captureCommentDraft() {
+  const form = $("comment-form");
+  if (!form) return null;
+  const textarea = form.querySelector("textarea");
+  const input = $("comment-files");
+  return {
+    text: textarea ? textarea.value : "",
+    files: input ? filesOf(input) : [],
+  };
+}
+
+function restoreCommentDraft(draft) {
+  if (!draft) return;
+  const form = $("comment-form");
+  if (!form) return;
+  const textarea = form.querySelector("textarea");
+  const input = $("comment-files");
+  const preview = $("comment-attach-preview");
+  if (textarea) textarea.value = draft.text;
+  if (input && preview) setFiles(input, preview, draft.files);
 }
 
 /* ---------------------------------------------------------------- 專案管理 */
@@ -622,37 +674,14 @@ $("manage-projects").onclick = () => { location.hash = "projects"; };
 // 唯一真實來源是 <input type="file"> 的 files。這樣送出的路徑完全不用改
 // （FormData(form) 照樣把它撈出來），也不必自己維護一份平行清單。
 // input.files 可以用 DataTransfer 產生的 FileList 覆寫，這是把貼上的圖塞進去的辦法。
-function setAttachFiles(files) {
-  const dt = new DataTransfer();
-  files.forEach((f) => dt.items.add(f));
-  $("report-files").files = dt.files;
-  renderAttachPreview();
+// 回報表單與留言表單共用，差在傳進來的 input / preview。
+function filesOf(input) {
+  return [...(input.files || [])];
 }
 
-function attachFiles() {
-  return [...($("report-files").files || [])];
-}
-
-function addAttachFiles(incoming) {
-  const usable = [...incoming].filter((f) => f && f.size > 0);
-  if (!usable.length) return 0;
-  setAttachFiles(attachFiles().concat(usable));
-  return usable.length;
-}
-
-// 貼上的圖瀏覽器一律叫 image.png，多貼幾張就分不出來（後端會變 image_1、image_2）。
-// 給它帶時間的名字，附件清單和 Claude 讀到的檔名都比較有意義。
-function namedPaste(file, index) {
-  const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
-  const t = new Date();
-  const stamp = `${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}${String(t.getSeconds()).padStart(2, "0")}`;
-  return new File([file], `paste-${stamp}${index ? "-" + index : ""}.${ext}`, { type: file.type });
-}
-
-function renderAttachPreview() {
-  const box = $("attach-preview");
-  box.replaceChildren();
-  attachFiles().forEach((file, index) => {
+function renderPreview(input, preview) {
+  preview.replaceChildren();
+  filesOf(input).forEach((file, index) => {
     const item = document.createElement("div");
     item.className = "attach-item";
 
@@ -680,19 +709,56 @@ function renderAttachPreview() {
     remove.className = "att-remove";
     remove.textContent = "×";
     remove.title = "移除這個附件";
-    remove.onclick = () => setAttachFiles(attachFiles().filter((_, i) => i !== index));
+    remove.onclick = () => setFiles(input, preview, filesOf(input).filter((_, i) => i !== index));
 
     item.append(name, remove);
-    box.appendChild(item);
+    preview.appendChild(item);
   });
 }
 
-$("report-files").onchange = renderAttachPreview;
+function setFiles(input, preview, files) {
+  const dt = new DataTransfer();
+  files.forEach((f) => dt.items.add(f));
+  input.files = dt.files;
+  renderPreview(input, preview);
+}
 
-// Ctrl+V 貼上截圖。只在回報表單開著時才接手，且只有真的拿到圖片才 preventDefault，
-// 否則會擋掉在 textarea 裡貼文字。
+function addFiles(input, preview, incoming) {
+  const usable = [...incoming].filter((f) => f && f.size > 0);
+  if (!usable.length) return 0;
+  setFiles(input, preview, filesOf(input).concat(usable));
+  return usable.length;
+}
+
+function setAttachFiles(files) {
+  setFiles($("report-files"), $("attach-preview"), files);
+}
+
+function addAttachFiles(incoming) {
+  return addFiles($("report-files"), $("attach-preview"), incoming);
+}
+
+// 貼上的圖瀏覽器一律叫 image.png，多貼幾張就分不出來（後端會變 image_1、image_2）。
+// 給它帶時間的名字，附件清單和 Claude 讀到的檔名都比較有意義。
+function namedPaste(file, index) {
+  const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+  const t = new Date();
+  const stamp = `${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}${String(t.getSeconds()).padStart(2, "0")}`;
+  return new File([file], `paste-${stamp}${index ? "-" + index : ""}.${ext}`, { type: file.type });
+}
+
+$("report-files").onchange = () => renderPreview($("report-files"), $("attach-preview"));
+
+// Ctrl+V 貼上截圖。回報表單與詳情留言表單都接手。
+// 只有真的拿到圖片才 preventDefault，否則會擋掉在 textarea 裡貼文字。
+// openDetail 會重建 DOM，所以 file input 要現查，不要閉包抓舊節點。
 document.addEventListener("paste", (event) => {
-  if ($("report-view").classList.contains("hidden")) return;
+  const inReport = !$("report-view").classList.contains("hidden");
+  const inDetail = !$("detail-view").classList.contains("hidden");
+  if (!inReport && !inDetail) return;
+  const input = inDetail ? $("comment-files") : $("report-files");
+  const preview = inDetail ? $("comment-attach-preview") : $("attach-preview");
+  if (!input || !preview) return;
   const images = [...(event.clipboardData?.items || [])]
     .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
     .map((item) => item.getAsFile())
@@ -700,8 +766,9 @@ document.addEventListener("paste", (event) => {
     .map(namedPaste);
   if (!images.length) return;
   event.preventDefault();
-  const n = addAttachFiles(images);
-  setMessage($("upload-message"), n ? `已貼上 ${n} 張圖片` : "", n ? "ok" : "");
+  const n = addFiles(input, preview, images);
+  const msg = inReport ? $("upload-message") : document.querySelector("#comment-form .inline-msg");
+  if (msg) setMessage(msg, n ? `已貼上 ${n} 張圖片` : "", n ? "ok" : "");
 });
 
 // 拖放（和貼上共用同一條路徑）

@@ -61,11 +61,6 @@ class BugPatch(BaseModel):
     tags: Optional[str] = None
 
 
-class CommentCreate(BaseModel):
-    author: str
-    body: str
-
-
 class ProjectCreate(BaseModel):
     key: str
     name: str
@@ -224,7 +219,9 @@ async def create_bug(
         state = "processing" if kind == "video" else "ready"
         attachment_id = db.add_attachment(bug_id, filename, kind, size, state)
         if kind == "video":
-            background_tasks.add_task(media.process_video, bug_id, attachment_id, filename)
+            background_tasks.add_task(
+                media.process_video, bug_id, attachment_id, filename, comment_id=None
+            )
         await upload.close()
     return _bug_with_urls(db.get_bug(bug_id))
 
@@ -247,8 +244,35 @@ async def patch_bug(bug_id: int, patch: BugPatch):
 
 
 @app.post("/api/bugs/{bug_id}/comments")
-async def add_comment(bug_id: int, comment: CommentCreate):
-    db.add_comment(bug_id, comment.author, comment.body)
+async def add_comment(
+    background_tasks: BackgroundTasks,
+    bug_id: int,
+    author: str = Form(...),
+    body: str = Form(""),
+    files: Optional[List[UploadFile]] = File(None),
+):
+    uploads = [f for f in (files or []) if (f.filename or "").strip()]
+    try:
+        _validate_uploads(uploads)
+    except ValueError as error:
+        return _bad_value(error)
+    text = (body or "").strip()
+    if not text and uploads:
+        text = "（附件）"
+    comment_id = db.add_comment(bug_id, author, text)
+    max_bytes = int(db.load_config().get("max_upload_mb", 500)) * (1 << 20)
+    for upload in uploads:
+        filename, kind, size = await media.save_upload(bug_id, upload, max_bytes)
+        state = "processing" if kind == "video" else "ready"
+        attachment_id = db.add_attachment(
+            bug_id, filename, kind, size, state, comment_id=comment_id
+        )
+        if kind == "video":
+            background_tasks.add_task(
+                media.process_video, bug_id, attachment_id, filename,
+                comment_id=comment_id,
+            )
+        await upload.close()
     return _bug_with_urls(db.get_bug(bug_id))
 
 

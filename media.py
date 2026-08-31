@@ -76,7 +76,7 @@ def _ffprobe(config: dict) -> str:
     return str(ffmpeg.with_name("ffprobe.exe" if ffmpeg.suffix.lower() == ".exe" else "ffprobe"))
 
 
-def process_video(bug_id, attachment_id, filename):
+def process_video(bug_id, attachment_id, filename, comment_id=None):
     directory = Path(db.UPLOAD_DIR) / str(bug_id)
     source = directory / filename
     stem = Path(filename).stem
@@ -110,5 +110,8 @@ def process_video(bug_id, attachment_id, filename):
             ffmpeg, "-y", "-ss", str(timestamp), "-i", str(output), "-frames:v", "1",
             "-vf", "scale='min(1280,iw)':-2", str(frame),
         ]) is not None and frame.exists():
-            db.add_attachment(bug_id, frame_name, "frame", frame.stat().st_size, "ready")
+            db.add_attachment(
+                bug_id, frame_name, "frame", frame.stat().st_size, "ready",
+                comment_id=comment_id,
+            )
     db.update_attachment(attachment_id, filename=output_name, state="ready", size_bytes=output.stat().st_size)

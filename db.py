@@ -76,11 +76,12 @@ CREATE INDEX IF NOT EXISTS idx_bugs_project ON bugs(project);
 
 CREATE TABLE IF NOT EXISTS attachments (
   id INTEGER PRIMARY KEY,
-  bug_id   INTEGER NOT NULL REFERENCES bugs(id) ON DELETE CASCADE,
-  filename TEXT NOT NULL,
-  kind     TEXT NOT NULL,
-  bytes    INTEGER NOT NULL DEFAULT 0,
-  state    TEXT NOT NULL DEFAULT 'ready'
+  bug_id     INTEGER NOT NULL REFERENCES bugs(id) ON DELETE CASCADE,
+  filename   TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  bytes      INTEGER NOT NULL DEFAULT 0,
+  state      TEXT NOT NULL DEFAULT 'ready',
+  comment_id INTEGER REFERENCES comments(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_att_bug ON attachments(bug_id);
 
@@ -155,6 +156,13 @@ def init_db(db_path=None) -> None:
     is_real_db = db_path is None or Path(db_path) == DB_PATH
     with _tx(db_path) as conn:
         conn.executescript(SCHEMA)
+        # CREATE TABLE IF NOT EXISTS 對既有表不會加欄。舊庫要靠這步補 comment_id。
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(attachments)")}
+        if "comment_id" not in cols:
+            conn.execute(
+                "ALTER TABLE attachments ADD COLUMN comment_id INTEGER "
+                "REFERENCES comments(id) ON DELETE CASCADE"
+            )
         # 一次性搬遷：專案本來寫在 config.json，第一次跑到有 projects 表時把它們搬進來，
         # 這樣既有設定不會掉。表裡已經有資料就不再碰 config。
         empty = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0
@@ -481,11 +489,13 @@ def update_bug(bug_id, title=None, body=None, tags=None, db_path=None) -> None:
             raise NotFound(f"找不到 BUG #{bug_id}")
 
 
-def add_attachment(bug_id, filename, kind, size_bytes=0, state="ready", db_path=None) -> int:
+def add_attachment(bug_id, filename, kind, size_bytes=0, state="ready",
+                   comment_id=None, db_path=None) -> int:
     with _tx(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO attachments (bug_id,filename,kind,bytes,state) VALUES (?,?,?,?,?)",
-            (bug_id, filename, kind, size_bytes, state),
+            "INSERT INTO attachments (bug_id,filename,kind,bytes,state,comment_id)"
+            " VALUES (?,?,?,?,?,?)",
+            (bug_id, filename, kind, size_bytes, state, comment_id),
         )
         return cur.lastrowid
 
@@ -591,6 +601,35 @@ def _selftest() -> None:
         assert classify("game.log") == "doc" and classify("SpinAck.lua") == "doc"
         assert classify("spec.pdf") == "file" and classify("assets.zip") == "file"
         assert classify("weird.xyz") == "other"
+
+        # 舊庫沒有 comment_id 時，init_db 必須 ALTER 補上
+        old = Path(tmp) / "old.db"
+        _conn = sqlite3.connect(old)
+        _conn.executescript(
+            "CREATE TABLE bugs (id INTEGER PRIMARY KEY, project TEXT, title TEXT, body TEXT,"
+            " tags TEXT, reporter TEXT, status TEXT, redmine_issue_id INTEGER,"
+            " created_at TEXT, updated_at TEXT);"
+            "CREATE TABLE comments (id INTEGER PRIMARY KEY, bug_id INTEGER, author TEXT,"
+            " body TEXT, created_at TEXT);"
+            "CREATE TABLE attachments (id INTEGER PRIMARY KEY, bug_id INTEGER, filename TEXT,"
+            " kind TEXT, bytes INTEGER, state TEXT);"
+            "CREATE TABLE projects (key TEXT PRIMARY KEY, name TEXT, repo TEXT, created_at TEXT);"
+        )
+        _conn.close()
+        init_db(old)
+        with _tx(old) as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(attachments)")}
+        assert "comment_id" in cols, cols
+
+        # 留言附件：comment_id 掛在同一張 attachments 表，沒帶的維持 NULL
+        cid = add_comment(bug, "小王", "配圖說明", db_path=p)
+        aid = add_attachment(bug, "shot.png", "image", comment_id=cid, db_path=p)
+        got_att = next(a for a in get_bug(bug, db_path=p)["attachments"] if a["id"] == aid)
+        assert got_att["comment_id"] == cid, got_att
+        aid_bug = add_attachment(bug, "bug.png", "image", db_path=p)
+        got_bug_att = next(a for a in get_bug(bug, db_path=p)["attachments"] if a["id"] == aid_bug)
+        assert got_bug_att["comment_id"] is None, got_bug_att
+
         # 這幾類刻意不放行，改動白名單時這幾條會擋住手滑
         for banned in ("a.exe", "a.bat", "a.ps1", "a.msi", "a.vbs", "a.reg", "a.lnk", "a.jar",
                        "a.html", "a.htm", "a.svg", "a.xhtml", "noext"):
