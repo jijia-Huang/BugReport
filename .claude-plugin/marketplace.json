@@ -1,0 +1,17 @@
+{
+  "name": "jijia-bugreport",
+  "description": "內網 BUG 回報工具的 Claude 外掛。",
+  "owner": {
+    "name": "黃紀嘉"
+  },
+  "plugins": [
+    {
+      "name": "bugreport",
+      "description": "內網 BUG 回報工具：企劃查重、送單（可帶剪貼簿截圖）、驗收；程式依分類撈待辦、認領、看截圖／log／影片、修完改狀態。",
+      "author": {
+        "name": "黃紀嘉"
+      },
+      "source": "./mcp/plugin"
+    }
+  ]
+}

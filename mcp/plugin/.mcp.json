@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "bugreport": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/index.mjs"],
+      "env": {
+        "BUGREPORT_URL": "${user_config.server_url}",
+        "BUGREPORT_USER": "${user_config.user_name}"
+      }
+    }
+  }
+}

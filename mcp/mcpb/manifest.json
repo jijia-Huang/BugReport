@@ -1,0 +1,37 @@
+{
+  "manifest_version": "0.3",
+  "name": "bugreport",
+  "display_name": "BUG 回報工具",
+  "version": "0.1.0",
+  "description": "內網 BUG 回報工具：企劃查重、送單（可帶剪貼簿截圖）、驗收；程式依分類撈待辦、認領、看截圖與 log、修完改狀態。",
+  "author": {
+    "name": "黃紀嘉"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.mjs"],
+      "env": {
+        "BUGREPORT_URL": "${user_config.server_url}",
+        "BUGREPORT_USER": "${user_config.user_name}"
+      }
+    }
+  },
+  "user_config": {
+    "server_url": {
+      "type": "string",
+      "title": "BUG 回報伺服器網址",
+      "description": "內網網址，例如 http://192.168.165.78:8100（問架伺服器的人）",
+      "required": true,
+      "default": "http://192.168.165.78:8100"
+    },
+    "user_name": {
+      "type": "string",
+      "title": "你的名字",
+      "description": "要跟你在 BUG 網頁上用的名字完全一樣。回報、留言、驗收都記這個名字，「我回報的單」也靠它比對",
+      "required": true
+    }
+  }
+}
