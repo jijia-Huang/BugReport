@@ -114,11 +114,19 @@ CREATE TABLE IF NOT EXISTS projects (
   created_at TEXT NOT NULL
 );
 
--- 問題分類（程式、美術、企劃規格…）。跟專案一樣由人在網頁上管理，AI 只能讀。
+-- 問題分類（client、server…）。網頁管理；AI 可新增，改名／刪除只在網頁。
 CREATE TABLE IF NOT EXISTS categories (
   key        TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+
+-- 哪台電腦（IP）在網頁上用的是誰的名字。名字只存在瀏覽器裡，同一台電腦上的 AI 外掛
+-- 讀不到，所以網頁打開時順手登記一筆，外掛再用 /api/whoami 查回來，使用者就不必再填一次。
+CREATE TABLE IF NOT EXISTS client_names (
+  ip         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 """
 
@@ -291,6 +299,27 @@ def delete_project(key, db_path=None) -> None:
         cur = conn.execute("DELETE FROM projects WHERE key=?", (key,))
         if cur.rowcount == 0:
             raise NotFound(f"找不到專案 {key!r}")
+
+
+# ---------------------------------------------------------------- 身分（IP → 名字）
+
+def remember_client(ip, name, db_path=None) -> None:
+    ip, name = (ip or "").strip(), (name or "").strip()
+    if not ip or not name:
+        raise BadInput("IP 與名字都不能空白")
+    with _tx(db_path) as conn:
+        conn.execute(
+            "INSERT INTO client_names (ip,name,updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(ip) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
+            (ip, name, now()),
+        )
+
+
+def client_name(ip, db_path=None):
+    with _tx(db_path) as conn:
+        row = conn.execute("SELECT name, updated_at FROM client_names WHERE ip=?",
+                           ((ip or "").strip(),)).fetchone()
+    return dict(row) if row else None
 
 
 # ---------------------------------------------------------------- 分類
@@ -935,6 +964,19 @@ def _selftest() -> None:
         # 沒 BUG 的可以刪
         delete_project("aladdin2", db_path=p)
         assert project_keys(db_path=p) == ["boxer2"]
+
+        # ---- 身分：IP → 名字，同一個 IP 換人要覆蓋 ----
+        assert client_name("10.0.0.5", db_path=p) is None
+        remember_client("10.0.0.5", " 小美 ", db_path=p)
+        assert client_name("10.0.0.5", db_path=p)["name"] == "小美"
+        remember_client("10.0.0.5", "小王", db_path=p)
+        assert client_name("10.0.0.5", db_path=p)["name"] == "小王"
+        try:
+            remember_client("10.0.0.5", "  ", db_path=p)
+        except BadInput:
+            pass
+        else:
+            raise AssertionError("空名字不該被登記")
 
         # ---- 分類 ----
         create_category("client", "程式", db_path=p)

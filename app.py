@@ -176,6 +176,28 @@ async def root(request: Request):
     )
 
 
+class WhoAmI(BaseModel):
+    name: str
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else ""
+
+
+@app.post("/api/whoami")
+async def register_whoami(request: Request, body: WhoAmI):
+    """網頁打開時登記「這台電腦用的名字」。同一台電腦上的 AI 外掛靠 GET 查回來，不必再填一次。"""
+    db.remember_client(_client_ip(request), body.name)
+    return {"ip": _client_ip(request), "name": body.name.strip()}
+
+
+@app.get("/api/whoami")
+async def get_whoami(request: Request):
+    ip = _client_ip(request)
+    found = db.client_name(ip)
+    return {"ip": ip, "name": found["name"] if found else "", "updated_at": found and found["updated_at"]}
+
+
 @app.get("/api/health")
 async def health():
     """stale=true 代表磁碟上的 .py 比這個行程載入的新 —— 該重啟服務了。"""

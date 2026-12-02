@@ -21,7 +21,7 @@ Python 3（FastAPI + SQLite）＋ ffmpeg。安裝、啟動、開機自動執行�
 /plugin install bugreport@jijia-bugreport
 ```
 
-再用 `/plugin` 設定伺服器網址與你在網頁上用的名字。
+裝好就能用，名字自動用你在這台電腦的 BUG 網頁上設定的（先用瀏覽器打開過一次網頁）。
 
 **Claude Desktop**：到 [Releases](https://github.com/jijia-Huang/BugReport/releases) 下載 `bugreport.mcpb`，雙擊安裝。
 

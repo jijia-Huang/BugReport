@@ -135,7 +135,22 @@ function savedName() {
 }
 
 function rememberName(name) {
-  if (name && name.trim()) localStorage.setItem("bugreport-reporter", name.trim());
+  if (name && name.trim()) {
+    localStorage.setItem("bugreport-reporter", name.trim());
+    registerName();
+  }
+}
+
+// 把名字登記到伺服器（以這台電腦的 IP 為準）。同一台電腦上的 AI 外掛會用它當身分，
+// 使用者就不必在外掛裡再填一次名字。失敗不影響網頁本身。
+function registerName() {
+  const name = savedName();
+  if (!name) return;
+  fetch("/api/whoami", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  }).catch(() => {});
 }
 
 function paintWhoami() {
@@ -1154,6 +1169,7 @@ $("report-form").onsubmit = async (event) => {
 
 fillCategoryPicker($("report-category"), "");
 paintWhoami();
+registerName();   // 已經有名字的人（升級前就設過）打開網頁也要登記一次
 // 第一次打開（或清過瀏覽器資料）就先問名字，不要等到填完表單才發現
 if (!savedName()) openNameGate();
 route();

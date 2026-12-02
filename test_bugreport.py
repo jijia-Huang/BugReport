@@ -166,6 +166,12 @@ def main():
             assert empty_part.json()["attachments"] == [], "空 file part 不該產生附件"
             assert client.get("/api/bugs/999").status_code == 404
 
+            # ---- 身分：網頁登記名字，同一台電腦的外掛查得回來 ----
+            assert client.get("/api/whoami").json()["name"] == ""
+            assert client.post("/api/whoami", json={"name": " 企劃小美 "}).status_code == 200
+            assert client.get("/api/whoami").json()["name"] == "企劃小美"
+            assert client.post("/api/whoami", json={"name": "  "}).status_code == 400
+
             # ---- 分類／認領／AI 改狀態（多人協作）----
             cat = client.post("/api/categories", json={"key": "client", "name": "程式"})
             assert cat.status_code == 201, cat.text
