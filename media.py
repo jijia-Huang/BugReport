@@ -69,14 +69,34 @@ def _unique_name(directory: Path, filename: str) -> str:
     raise RuntimeError("附件檔名太多，無法產生唯一檔名")
 
 
-def _ffprobe(config: dict) -> str:
-    if config.get("ffprobe"):
-        return config["ffprobe"]
-    ffmpeg = Path(config.get("ffmpeg", "ffmpeg"))
-    return str(ffmpeg.with_name("ffprobe.exe" if ffmpeg.suffix.lower() == ".exe" else "ffprobe"))
+PREVIEW_DIR = ".preview"
 
 
-def process_video(bug_id, attachment_id, filename, comment_id=None):
+def image_preview(bug_id, filename, max_px=1280):
+    """
+    給 AI 看的縮圖（JPEG，長邊不超過 max_px）。原圖可能是好幾 MB 的 4K 截圖，
+    直接塞進 MCP 回應會撐爆輸出上限；縮過的通常 100~300 KB，細節仍看得清楚。
+    快取在 uploads/<bug_id>/.preview/，原檔比快取新才重做。失敗回 None（呼叫端改給原圖網址）。
+    """
+    directory = Path(db.UPLOAD_DIR) / str(bug_id)
+    source = directory / db.safe_filename(filename)
+    if not source.is_file():
+        return None
+    out_dir = directory / PREVIEW_DIR
+    out_dir.mkdir(exist_ok=True)
+    # 用完整檔名當 key：a.png 和 a.jpg 是兩張不同的圖，不能共用一份縮圖
+    out = out_dir / f"{source.name}_{max_px}.jpg"
+    if out.exists() and out.stat().st_mtime >= source.stat().st_mtime:
+        return out
+    ffmpeg = db.load_config().get("ffmpeg", "ffmpeg")
+    scale = f"scale='if(gt(iw,ih),min({max_px},iw),-2)':'if(gt(iw,ih),-2,min({max_px},ih))'"
+    if _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(source),
+             "-vf", scale, "-frames:v", "1", "-q:v", "4", str(out)]) is None or not out.exists():
+        return None
+    return out
+
+
+def process_video(bug_id, attachment_id, filename):
     directory = Path(db.UPLOAD_DIR) / str(bug_id)
     source = directory / filename
     stem = Path(filename).stem
@@ -94,24 +114,4 @@ def process_video(bug_id, attachment_id, filename, comment_id=None):
         return
 
     source.unlink(missing_ok=True)
-    probe = _run([
-        _ffprobe(config), "-v", "error", "-show_entries", "format=duration",
-        "-of", "csv=p=0", str(output),
-    ])
-    try:
-        duration = float(probe.stdout.strip()) if probe else 0
-    except (TypeError, ValueError):
-        duration = 0
-    times = [duration * ratio for ratio in (0.25, 0.5, 0.75)] if duration >= 1 else [0]
-    for index, timestamp in enumerate(times, 1):
-        frame_name = _unique_name(directory, f"{stem}_frame_{index}.jpg")
-        frame = directory / frame_name
-        if _run([
-            ffmpeg, "-y", "-ss", str(timestamp), "-i", str(output), "-frames:v", "1",
-            "-vf", "scale='min(1280,iw)':-2", str(frame),
-        ]) is not None and frame.exists():
-            db.add_attachment(
-                bug_id, frame_name, "frame", frame.stat().st_size, "ready",
-                comment_id=comment_id,
-            )
     db.update_attachment(attachment_id, filename=output_name, state="ready", size_bytes=output.stat().st_size)

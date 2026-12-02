@@ -4,7 +4,9 @@ BUG 回報工具 — 資料層（web 與 CLI 的唯一共用契約）
 設計約束：
 - 只用 stdlib sqlite3，不引入 ORM
 - WAL 模式，因為 app.py（web）與 bugcli.py（CLI）會同時開同一個 db 檔
-- set_status() 是唯一改狀態的入口，且只有 web 會呼叫。bugcli 沒有對應指令。
+- set_status() 是唯一改狀態的入口。web、bugcli、MCP 都可以呼叫，每次都會留歷程留言，
+  誰在什麼時候改成什麼一律查得到
+- 多人（多個 AI）協作靠 assignee：claim() 是單一條件式 UPDATE，搶同一筆時只有一個人成功
 """
 import json
 import sqlite3
@@ -19,8 +21,17 @@ UPLOAD_DIR = DATA_DIR / "uploads"
 DB_PATH = DATA_DIR / "bugs.db"
 CONFIG_PATH = ROOT / "config.json"
 
-# AI 留言一律用這個 author，--unhandled 靠它判斷哪些 BUG 還沒被 AI 處理過
+# bugcli 沒指定身分時用的名字。多人協作時每個人應該用自己的名字（--as / BUGREPORT_USER），
+# 否則大家都叫 claude，「我的待修」就分不出是誰的。
 AI_AUTHOR = "claude"
+
+# 分類篩選的保留值：代表「還沒分類」。舊資料全部從這裡開始，所以一定要能篩得出來。
+CATEGORY_NONE = "none"
+
+# bugs.category 可以複選，存成逗號分隔的 key（"client,server"），跟 tags 一樣的存法。
+# 但 tags 是自由文字，category 只能從 categories 表挑 —— 打錯字的話 AI 撈不到單。
+# 篩選時一律用 _CAT_MATCH 整段比對，不可以用 = 或 substring。
+_CAT_MATCH = "(',' || {col} || ',') LIKE '%,' || {param} || ',%'"
 
 STATUSES = ("open", "fixed", "verified", "wontfix")
 STATUS_LABELS = {
@@ -102,7 +113,21 @@ CREATE TABLE IF NOT EXISTS projects (
   repo       TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+
+-- 問題分類（程式、美術、企劃規格…）。跟專案一樣由人在網頁上管理，AI 只能讀。
+CREATE TABLE IF NOT EXISTS categories (
+  key        TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 """
+
+# bugs 後來加的欄位。CREATE TABLE IF NOT EXISTS 不會幫既有表加欄，所以由 init_db 逐一 ALTER。
+# 索引也必須在 ALTER 之後才建：放進 SCHEMA 的話，新庫會過、舊庫會因為欄位還不存在而失敗。
+BUG_COLUMNS = {
+    "category": "TEXT NOT NULL DEFAULT ''",
+    "assignee": "TEXT NOT NULL DEFAULT ''",
+}
 
 # 專案代號會被寫進 bugs.project、被 CLI 當篩選參數、出現在網址裡，所以限英數
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -114,6 +139,10 @@ class NotFound(Exception):
 
 class BadInput(Exception):
     """呼叫端給了不合法的值（非法 status、空標題、不存在的專案）。"""
+
+
+class Conflict(Exception):
+    """要認領的 BUG 已經被別人認領。HTTP 層對應 409。"""
 
 
 # ---------------------------------------------------------------- 連線與設定
@@ -163,6 +192,20 @@ def init_db(db_path=None) -> None:
                 "ALTER TABLE attachments ADD COLUMN comment_id INTEGER "
                 "REFERENCES comments(id) ON DELETE CASCADE"
             )
+        bug_cols = {row["name"] for row in conn.execute("PRAGMA table_info(bugs)")}
+        for col, decl in BUG_COLUMNS.items():
+            if col not in bug_cols:
+                conn.execute(f"ALTER TABLE bugs ADD COLUMN {col} {decl}")
+        if "assignee" not in bug_cols:
+            # 一次性：單人時代「open + 有 claude 留言」代表 claude 已經處理、等人驗收。
+            # 不補負責人的話，其他人的 AI 會把它們當成沒人碰過的單撈走、重修一次。
+            conn.execute(
+                "UPDATE bugs SET assignee=:ai WHERE status='open' AND assignee='' AND EXISTS("
+                "SELECT 1 FROM comments c WHERE c.bug_id = bugs.id AND c.author = :ai)",
+                {"ai": AI_AUTHOR},
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_bugs_category ON bugs(category)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_bugs_assignee ON bugs(assignee)")
         # 一次性搬遷：專案本來寫在 config.json，第一次跑到有 projects 表時把它們搬進來，
         # 這樣既有設定不會掉。表裡已經有資料就不再碰 config。
         empty = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0
@@ -250,6 +293,82 @@ def delete_project(key, db_path=None) -> None:
             raise NotFound(f"找不到專案 {key!r}")
 
 
+# ---------------------------------------------------------------- 分類
+
+def list_categories(db_path=None) -> list:
+    with _tx(db_path) as conn:
+        rows = conn.execute(
+            "SELECT c.*, (SELECT COUNT(*) FROM bugs b WHERE "
+            + _CAT_MATCH.format(col="b.category", param="c.key") + ") AS bug_count"
+            " FROM categories c ORDER BY c.rowid"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def category_keys(db_path=None) -> list:
+    return [c["key"] for c in list_categories(db_path)]
+
+
+def create_category(key, name, db_path=None) -> str:
+    key = (key or "").strip().lower()
+    name = (name or "").strip()
+    if not KEY_RE.match(key):
+        raise BadInput("分類代號只能用小寫英數、底線與減號，開頭需為英數，最長 32 字")
+    if key == CATEGORY_NONE:
+        raise BadInput(f"{CATEGORY_NONE!r} 保留給「未分類」，請換一個代號")
+    if not name:
+        raise BadInput("分類名稱不能空白")
+    with _tx(db_path) as conn:
+        if conn.execute("SELECT 1 FROM categories WHERE key=?", (key,)).fetchone():
+            raise BadInput(f"分類代號 {key!r} 已經存在")
+        # 名稱也不能重複：AI 也能新增分類，同一個「美術」被建成 art、artwork 兩個 key，
+        # 單子就會分散在兩邊，誰的清單都撈不齊
+        _require_unique_category_name(conn, name)
+        conn.execute(
+            "INSERT INTO categories (key,name,created_at) VALUES (?,?,?)",
+            (key, name, now()),
+        )
+    return key
+
+
+def update_category(key, name=None, db_path=None) -> None:
+    """只能改名稱。key 是 bugs.category 的參照，不給改。"""
+    if name is None:
+        _require_row("SELECT 1 FROM categories WHERE key=?", (key,),
+                     f"找不到分類 {key!r}", db_path)
+        return
+    if not name.strip():
+        raise BadInput("分類名稱不能空白")
+    with _tx(db_path) as conn:
+        _require_unique_category_name(conn, name.strip(), except_key=key)
+        cur = conn.execute("UPDATE categories SET name=? WHERE key=?", (name.strip(), key))
+        if cur.rowcount == 0:
+            raise NotFound(f"找不到分類 {key!r}")
+
+
+def _require_unique_category_name(conn, name, except_key=None) -> None:
+    row = conn.execute(
+        "SELECT key FROM categories WHERE name = ? COLLATE NOCASE AND key != ?",
+        (name, except_key or ""),
+    ).fetchone()
+    if row:
+        raise BadInput(f"分類名稱「{name}」已經存在（代號 {row['key']}），請直接用它")
+
+
+def delete_category(key, db_path=None) -> None:
+    """還有 BUG 用這個分類就不准刪，理由同專案。"""
+    with _tx(db_path) as conn:
+        used = conn.execute(
+            "SELECT COUNT(*) FROM bugs WHERE " + _CAT_MATCH.format(col="category", param="?"),
+            (key,),
+        ).fetchone()[0]
+        if used:
+            raise BadInput(f"分類還有 {used} 筆 BUG，不能刪除")
+        cur = conn.execute("DELETE FROM categories WHERE key=?", (key,))
+        if cur.rowcount == 0:
+            raise NotFound(f"找不到分類 {key!r}")
+
+
 # ---------------------------------------------------------------- 輸入正規化
 
 def normalize_tags(raw) -> str:
@@ -264,6 +383,17 @@ def normalize_tags(raw) -> str:
             seen.add(t)
             out.append(t)
     return ",".join(out)
+
+
+def normalize_categories(raw) -> str:
+    """'Client, server,,client' 或 ['client','server'] -> 'client,server'（小寫、去重、保序）。"""
+    return normalize_tags([t.strip().lower() for t in
+                           (raw.split(",") if isinstance(raw, str) else list(raw or []))])
+
+
+def split_categories(raw) -> list:
+    value = normalize_categories(raw)
+    return value.split(",") if value else []
 
 
 # Windows 的保留裝置名。叫 CON.png 的檔案在 Windows 上會出事，前面加底線避開。
@@ -296,7 +426,7 @@ def safe_filename(name: str) -> str:
 def classify(filename: str) -> str:
     """
     副檔名 -> kind：image / video / doc（文字類，Claude 可 Read）/ file（二進位）/ other。
-    frame（影片抽幀）由 media.py 明確指定，不從副檔名推。
+    frame 是舊資料才有的（以前影片會自動抽幀，現已停用；AI 直接看影片），不從副檔名推。
     """
     ext = Path(filename).suffix.lower()
     if ext in IMAGE_EXTS:
@@ -325,12 +455,18 @@ def _row_sql(where: str) -> str:
     """
 
 
-def list_bugs(project=None, status=None, tag=None, q=None, unhandled=False, db_path=None) -> list:
+def list_bugs(project=None, status=None, tag=None, q=None, unhandled=False, db_path=None,
+              category=None, assignee=None, unassigned=False, reporter=None, me=None) -> list:
     """
     status=None 代表不過濾（等同 CLI 的 --status all）。
-    unhandled=True 代表 status='open' 且沒有任何 AI 留言 —— AI 的待處理佇列。
+    category 是單一 key，篩「分類裡有它的」（複選的單會同時出現在各分類）；
+    category=CATEGORY_NONE 篩「未分類」。
+    unhandled=True 是 me 的待處理佇列：status='open'、沒被別人認領（未認領或認領人是 me），
+    而且 me 還沒留過言（留過言代表處理過或已經認領，接續中的工作改用 assignee=me 找）。
+    me 沒給時用 AI_AUTHOR，維持單人時代的行為。
     """
-    where, params = [], {"ai_author": AI_AUTHOR}
+    me = (me or "").strip() or AI_AUTHOR
+    where, params = [], {"ai_author": AI_AUTHOR, "me": me}
     if project:
         where.append("b.project = :project")
         params["project"] = project
@@ -345,11 +481,25 @@ def list_bugs(project=None, status=None, tag=None, q=None, unhandled=False, db_p
     if q:
         where.append("(b.title LIKE :q OR b.body LIKE :q)")
         params["q"] = f"%{q}%"
+    if category == CATEGORY_NONE:
+        where.append("b.category = ''")
+    elif category:
+        where.append(_CAT_MATCH.format(col="b.category", param=":category"))
+        params["category"] = category.strip()
+    if assignee:
+        where.append("b.assignee = :assignee")
+        params["assignee"] = assignee.strip()
+    if unassigned:
+        where.append("b.assignee = ''")
+    if reporter:
+        where.append("b.reporter = :reporter")
+        params["reporter"] = reporter.strip()
     if unhandled:
         where.append("b.status = 'open'")
+        where.append("b.assignee IN ('', :me)")
         where.append(
             "NOT EXISTS(SELECT 1 FROM comments c "
-            "WHERE c.bug_id = b.id AND c.author = :ai_author)"
+            "WHERE c.bug_id = b.id AND c.author = :me)"
         )
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     with _tx(db_path) as conn:
@@ -392,7 +542,7 @@ def attachment_path(bug_id: int, filename: str) -> Path:
 
 # ---------------------------------------------------------------- 寫
 
-def create_bug(project, title, reporter, body="", tags="", db_path=None) -> int:
+def create_bug(project, title, reporter, body="", tags="", db_path=None, category="") -> int:
     title = (title or "").strip()
     reporter = (reporter or "").strip()
     project = (project or "").strip()
@@ -402,14 +552,15 @@ def create_bug(project, title, reporter, body="", tags="", db_path=None) -> int:
         raise BadInput("回報人不能空白")
     if not project:
         raise BadInput("專案不能空白")
-    # 「project 必須在 config 的專案清單內」這條在 app.py 驗（trust boundary 在 HTTP 層），
+    # 「project／category 必須在清單內」這條在 app.py 驗（trust boundary 在 HTTP 層），
     # 不在這裡驗，否則自檢就得綁死 config.json 的內容。
     ts = now()
     with _tx(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO bugs (project,title,body,tags,reporter,status,created_at,updated_at)"
-            " VALUES (?,?,?,?,?,'open',?,?)",
-            (project, title, body or "", normalize_tags(tags), reporter, ts, ts),
+            "INSERT INTO bugs (project,title,body,tags,reporter,status,category,created_at,updated_at)"
+            " VALUES (?,?,?,?,?,'open',?,?,?)",
+            (project, title, body or "", normalize_tags(tags), reporter,
+             normalize_categories(category), ts, ts),
         )
         return cur.lastrowid
 
@@ -434,8 +585,8 @@ def add_comment(bug_id, author, body, db_path=None) -> int:
 
 def set_status(bug_id, status, author, note=None, db_path=None) -> dict:
     """
-    改狀態並自動留一筆歷程留言。**只有 web 的 PATCH 會呼叫這個函式**；
-    bugcli 刻意不提供對應指令，狀態必須人工在網頁確認。
+    改狀態並自動留一筆歷程留言。web、bugcli status、MCP 都走這裡，
+    所以「誰改的、為什麼」永遠在留言串裡查得到。
     """
     if status not in STATUSES:
         raise BadInput(f"未知狀態 {status!r}，合法值：{', '.join(STATUSES)}")
@@ -487,6 +638,111 @@ def update_bug(bug_id, title=None, body=None, tags=None, db_path=None) -> None:
         cur = conn.execute(f"UPDATE bugs SET {', '.join(sets)} WHERE id=:id", params)
         if cur.rowcount == 0:
             raise NotFound(f"找不到 BUG #{bug_id}")
+
+
+def _history(conn, bug_id, author, body, ts) -> None:
+    conn.execute(
+        "INSERT INTO comments (bug_id,author,body,created_at) VALUES (?,?,?,?)",
+        (bug_id, author, body, ts),
+    )
+    conn.execute("UPDATE bugs SET updated_at=? WHERE id=?", (ts, bug_id))
+
+
+def _who(name, what="操作者") -> str:
+    name = (name or "").strip()
+    if not name:
+        raise BadInput(f"{what}不能空白")
+    return name
+
+
+def set_category(bug_id, category, author, db_path=None) -> dict:
+    """改分類（可複選）並留歷程。空字串／空 list 代表改回未分類；合法性由 app.py 驗。"""
+    author = _who(author)
+    category = normalize_categories(category)
+    with _tx(db_path) as conn:
+        row = conn.execute("SELECT category FROM bugs WHERE id=?", (bug_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"找不到 BUG #{bug_id}")
+        old = row["category"]
+        if old == category:
+            return {"id": bug_id, "category": category, "changed": False}
+        conn.execute("UPDATE bugs SET category=? WHERE id=?", (category, bug_id))
+
+        # 歷程給人看，寫顯示名稱而不是代號；分類被刪掉的話退回代號
+        def name_of(key):
+            found = conn.execute("SELECT name FROM categories WHERE key=?", (key,)).fetchone()
+            return found["name"] if found else key
+
+        def label(keys):
+            return "、".join(name_of(k) for k in keys.split(",")) if keys else "未分類"
+        _history(conn, bug_id, author, f"分類：{label(old)} → {label(category)}", now())
+    return {"id": bug_id, "category": category, "changed": True, "previous": old}
+
+
+def set_assignee(bug_id, assignee, author, db_path=None) -> dict:
+    """
+    人工指派或清除負責人（網頁用），不檢查原本是誰 —— 卡住的認領要能被人解開。
+    AI 要接手請用 claim()，那個會拒絕搶別人的單。
+    """
+    author = _who(author)
+    assignee = (assignee or "").strip()
+    with _tx(db_path) as conn:
+        row = conn.execute("SELECT assignee FROM bugs WHERE id=?", (bug_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"找不到 BUG #{bug_id}")
+        old = row["assignee"]
+        if old == assignee:
+            return {"id": bug_id, "assignee": assignee, "changed": False}
+        conn.execute("UPDATE bugs SET assignee=? WHERE id=?", (assignee, bug_id))
+        _history(conn, bug_id, author,
+                 f"負責人：{old or '（無）'} → {assignee or '（無）'}", now())
+    return {"id": bug_id, "assignee": assignee, "changed": True, "previous": old}
+
+
+def claim(bug_id, who, force=False, db_path=None) -> dict:
+    """
+    認領：只有在「沒人認領」或「本來就是自己」時成功。判斷與寫入是同一條 UPDATE，
+    兩個 AI 同時搶，SQLite 的寫鎖保證只有一個 rowcount=1。force=True 才能搶別人的。
+    """
+    who = _who(who, "認領人")
+    with _tx(db_path) as conn:
+        if force:
+            cur = conn.execute(
+                "UPDATE bugs SET assignee=:who WHERE id=:id AND assignee != :who",
+                {"who": who, "id": bug_id},
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE bugs SET assignee=:who WHERE id=:id AND assignee=''",
+                {"who": who, "id": bug_id},
+            )
+        if cur.rowcount == 0:
+            row = conn.execute("SELECT assignee FROM bugs WHERE id=?", (bug_id,)).fetchone()
+            if row is None:
+                raise NotFound(f"找不到 BUG #{bug_id}")
+            if row["assignee"] == who:
+                return {"id": bug_id, "assignee": who, "changed": False}
+            raise Conflict(f"BUG #{bug_id} 已經由 {row['assignee']} 認領")
+        _history(conn, bug_id, who, "認領" if not force else "認領（強制接手）", now())
+    return {"id": bug_id, "assignee": who, "changed": True}
+
+
+def release(bug_id, who, force=False, db_path=None) -> dict:
+    """放棄認領。只能放自己的；force=True 可以放別人的（給人工處理卡住的認領）。"""
+    who = _who(who)
+    with _tx(db_path) as conn:
+        row = conn.execute("SELECT assignee FROM bugs WHERE id=?", (bug_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"找不到 BUG #{bug_id}")
+        old = row["assignee"]
+        if not old:
+            return {"id": bug_id, "assignee": "", "changed": False}
+        if old != who and not force:
+            raise Conflict(f"BUG #{bug_id} 是 {old} 認領的，不是你的")
+        conn.execute("UPDATE bugs SET assignee='' WHERE id=?", (bug_id,))
+        note = "放棄認領" if old == who else f"解除 {old} 的認領"
+        _history(conn, bug_id, who, note, now())
+    return {"id": bug_id, "assignee": "", "changed": True, "previous": old}
 
 
 def add_attachment(bug_id, filename, kind, size_bytes=0, state="ready",
@@ -679,6 +935,98 @@ def _selftest() -> None:
         # 沒 BUG 的可以刪
         delete_project("aladdin2", db_path=p)
         assert project_keys(db_path=p) == ["boxer2"]
+
+        # ---- 分類 ----
+        create_category("client", "程式", db_path=p)
+        create_category("art", "美術", db_path=p)
+        assert category_keys(db_path=p) == ["client", "art"]       # 依建立順序
+        for bad in (lambda: create_category("none", "保留字", db_path=p),
+                    lambda: create_category("client", "重複", db_path=p),
+                    lambda: create_category("ok2", " ", db_path=p),
+                    lambda: create_category("artwork", "美術", db_path=p),   # 名稱重複
+                    lambda: update_category("client", name="美術", db_path=p)):
+            try:
+                bad()
+            except BadInput:
+                pass
+            else:
+                raise AssertionError("應該要拒絕的分類操作卻通過了")
+        update_category("art", name="美術資源", db_path=p)
+        assert normalize_categories(" Client, art,,client ") == "client,art"
+        assert normalize_categories(["art", "client"]) == "art,client"
+        assert split_categories("") == [] and split_categories("a,b") == ["a", "b"]
+        both = create_bug("boxer2", "前後端都有問題", "企劃C", category="client,art", db_path=p)
+        assert both in [b["id"] for b in list_bugs(category="client", db_path=p)]
+        assert both in [b["id"] for b in list_bugs(category="art", db_path=p)]
+        assert [b["id"] for b in list_bugs(category="ar", db_path=p)] == []   # 整段比對，不是 substring
+        assert [c["bug_count"] for c in list_categories(db_path=p)] == [1, 1]
+        r = set_category(both, ["art"], "主管", db_path=p)
+        assert get_bug(both, db_path=p)["category"] == "art"
+        assert any("程式、美術資源 → 美術資源" in c["body"] for c in get_bug(both, db_path=p)["comments"])
+        set_category(both, "", "主管", db_path=p)
+        cb = create_bug("boxer2", "按鈕錯位", "企劃A", category="client", db_path=p)
+        nb = create_bug("boxer2", "沒分類的", "企劃B", db_path=p)
+        assert [b["id"] for b in list_bugs(category="client", db_path=p)] == [cb]
+        assert both in [b["id"] for b in list_bugs(category=CATEGORY_NONE, db_path=p)]
+        assert nb in [b["id"] for b in list_bugs(category=CATEGORY_NONE, db_path=p)]
+        assert cb not in [b["id"] for b in list_bugs(category=CATEGORY_NONE, db_path=p)]
+        assert [b["id"] for b in list_bugs(reporter="企劃A", db_path=p)] == [cb]
+        try:
+            delete_category("client", db_path=p)
+        except BadInput:
+            pass
+        else:
+            raise AssertionError("還有 BUG 的分類不該能刪")
+        r = set_category(nb, "art", "企劃B", db_path=p)
+        assert r["changed"] and get_bug(nb, db_path=p)["category"] == "art"
+        assert any("未分類 → 美術資源" in c["body"] for c in get_bug(nb, db_path=p)["comments"])
+        assert set_category(nb, "art", "企劃B", db_path=p)["changed"] is False
+
+        # ---- 認領：多人協作的核心 ----
+        def queue(me):
+            return [b["id"] for b in list_bugs(unhandled=True, me=me, db_path=p)]
+        assert cb in queue("dev-a") and cb in queue("dev-b")
+        assert claim(cb, "dev-a", db_path=p)["changed"] is True
+        assert claim(cb, "dev-a", db_path=p)["changed"] is False     # 重複認領是 no-op
+        try:
+            claim(cb, "dev-b", db_path=p)
+        except Conflict:
+            pass
+        else:
+            raise AssertionError("別人認領過的不能再認領")
+        assert cb not in queue("dev-b"), "別人認領的不能出現在我的待修佇列"
+        assert cb not in queue("dev-a"), "認領後留了歷程，改用 assignee=me 接續"
+        assert [b["id"] for b in list_bugs(assignee="dev-a", db_path=p)] == [cb]
+        assert cb not in [b["id"] for b in list_bugs(unassigned=True, db_path=p)]
+        try:
+            release(cb, "dev-b", db_path=p)
+        except Conflict:
+            pass
+        else:
+            raise AssertionError("不能放別人的認領")
+        assert release(cb, "主管", force=True, db_path=p)["changed"] is True
+        assert get_bug(cb, db_path=p)["assignee"] == ""
+        assert claim(cb, "dev-b", db_path=p)["changed"] is True
+        assert claim(cb, "dev-a", force=True, db_path=p)["changed"] is True
+        assert get_bug(cb, db_path=p)["assignee"] == "dev-a"
+        set_assignee(cb, "", "主管", db_path=p)
+        assert get_bug(cb, db_path=p)["assignee"] == ""
+        for missing_call in (lambda: claim(9999, "x", db_path=p),
+                             lambda: release(9999, "x", db_path=p),
+                             lambda: set_category(9999, "", "x", db_path=p),
+                             lambda: set_assignee(9999, "", "x", db_path=p)):
+            try:
+                missing_call()
+            except NotFound:
+                pass
+            else:
+                raise AssertionError("目標不存在時應該拋 NotFound")
+
+        # 舊庫（沒有 category/assignee 欄位）init_db 後要補上，而且索引不能先建就炸
+        init_db(old)
+        with _tx(old) as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(bugs)")}
+        assert {"category", "assignee"} <= cols, cols
     print("db.py selftest OK")
 
 

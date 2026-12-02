@@ -1,6 +1,50 @@
 // 狀態標籤來自 index.html 注入的 window.STATUS_LABELS（源頭是 db.STATUS_LABELS）。
 // 不要在這裡另寫一份中文標籤 —— 網頁和 CLI 對同一個狀態叫不同名字是踩過的坑。
 const STATUS_LABELS = window.STATUS_LABELS || {};
+// 分類清單：初值由 index.html 注入，在「專案／分類」頁改動後由 loadCategories() 更新
+let CATEGORIES = window.CATEGORIES || [];
+
+// bug.category 可複選，存成 "client,server"
+function splitCategories(value) {
+  return (value || "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+function categoryName(value) {
+  const keys = splitCategories(value);
+  if (!keys.length) return "未分類";
+  return keys.map((key) => {
+    const found = CATEGORIES.find((c) => c.key === key);
+    return found ? found.name : key;
+  }).join("、");
+}
+
+function sameCategories(a, b) {
+  return splitCategories(a).sort().join(",") === splitCategories(b).sort().join(",");
+}
+
+// 分類勾選框。getValue() 回傳逗號分隔的 key；分類被刪掉但單子上還有的，也要列出來（不然一存就默默消失）
+function fillCategoryPicker(wrap, selected) {
+  const chosen = new Set(splitCategories(selected));
+  const items = CATEGORIES.map((c) => [c.key, c.name]);
+  chosen.forEach((key) => { if (!items.some(([k]) => k === key)) items.push([key, key]); });
+  wrap.replaceChildren(...items.map(([key, name]) => {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = key;
+    box.checked = chosen.has(key);
+    label.append(box, name);
+    return label;
+  }));
+  if (!items.length) {
+    const empty = document.createElement("span");
+    empty.className = "hint";
+    empty.textContent = "（還沒有分類，可在「專案／分類」頁新增）";
+    wrap.appendChild(empty);
+  }
+  wrap.getValue = () => [...wrap.querySelectorAll("input:checked")].map((i) => i.value).join(",");
+  return wrap;
+}
 const KIND_LABELS = {
   image: "截圖", video: "影片", frame: "關鍵幀",
   doc: "文字檔（Claude 讀得懂）", file: "檔案", other: "檔案",
@@ -146,9 +190,13 @@ async function request(url, options) {
 
 /* ---------------------------------------------------------------- 清單 */
 
+// 等人驗收的單：AI／程式修完會改成「已修」；舊流程留下的「待修 + 有 claude 留言」也算
+function isAwaiting(bug) {
+  return bug.status === "fixed" || (bug.status === "open" && bug.has_ai_comment);
+}
+
 function statusCell(bug) {
-  // open + 已有 AI 留言 ＝ 等你驗收，這是使用者真正的待辦佇列
-  const awaiting = bug.status === "open" && bug.has_ai_comment;
+  const awaiting = isAwaiting(bug);
   const span = document.createElement("span");
   span.className = `badge ${awaiting ? "review" : bug.status}`;
   span.textContent = awaiting ? "待驗收" : (STATUS_LABELS[bug.status] || bug.status);
@@ -170,23 +218,28 @@ function tagCell(tags) {
 
 function bugRow(bug) {
   const row = document.createElement("tr");
-  if (bug.status === "open" && bug.has_ai_comment) row.className = "needs-review";
+  if (isAwaiting(bug)) row.className = "needs-review";
   // 走 hash 而不是直接 openDetail：每筆 BUG 因此有固定網址可以貼給同事
   row.onclick = () => { location.hash = String(bug.id); };
 
   const cells = [
     ["id", `#${bug.id}`],
     ["status", statusCell(bug)],
+    ["category", categoryName(bug.category)],
     ["title-cell", bug.title],
     ["tag", tagCell(bug.tags)],
     ["reporter", bug.reporter],
+    ["assignee", bug.assignee || "—"],
     ["time", dateText(bug.updated_at)],
     ["num", String(bug.attachment_count)],
     ["num", String(bug.comment_count)],
   ];
   cells.forEach(([cls, content]) => {
     const td = document.createElement("td");
-    td.className = cls === "tag" || cls === "status" || cls === "reporter" ? "" : cls;
+    td.className = ["tag", "status", "reporter", "category", "assignee"].includes(cls) ? "" : cls;
+    if ((cls === "category" && !bug.category) || (cls === "assignee" && !bug.assignee)) {
+      td.className = "muted";
+    }
     if (content instanceof Node) td.appendChild(content);
     else td.textContent = content;
     row.appendChild(td);
@@ -196,15 +249,24 @@ function bugRow(bug) {
 
 async function loadList() {
   const params = new URLSearchParams();
-  [["project", "filter-project"], ["status", "filter-status"], ["q", "filter-q"]].forEach(([key, id]) => {
+  [["project", "filter-project"], ["category", "filter-category"],
+   ["status", "filter-status"], ["q", "filter-q"]].forEach(([key, id]) => {
     if ($(id).value) params.set(key, $(id).value);
   });
+  const who = $("filter-assignee").value;
+  if (who === "mine") {
+    const name = needName();
+    if (!name) return;
+    params.set("assignee", name);
+  } else if (who === "unassigned") {
+    params.set("unassigned", "true");
+  }
   $("list-message").textContent = "載入中…";
   try {
     const bugs = await request(`/api/bugs?${params}`);
     const list = $("bug-list");
     list.replaceChildren(...bugs.map(bugRow));
-    const awaiting = bugs.filter((b) => b.status === "open" && b.has_ai_comment).length;
+    const awaiting = bugs.filter(isAwaiting).length;
     $("list-message").textContent = bugs.length
       ? (awaiting ? `共 ${bugs.length} 筆，其中 ${awaiting} 筆待你驗收` : `共 ${bugs.length} 筆`)
       : "目前沒有符合條件的 BUG";
@@ -354,6 +416,98 @@ function statusEditor(bug) {
   return box;
 }
 
+// 分類與負責人。改完一樣要按「儲存」，理由同狀態（滾輪滑過 select 會改值）。
+// 「我來認領」走 /claim：已經被別人認領時伺服器回 409，不會默默蓋掉。
+// 要解開別人卡住的認領，清空負責人欄位再儲存（走 PATCH，不檢查原本是誰）。
+function assignEditor(bug) {
+  const box = document.createElement("div");
+  box.className = "status-editor assign-editor";
+
+  const catLabel = document.createElement("span");
+  catLabel.className = "field-title";
+  catLabel.textContent = "分類";
+  const cat = document.createElement("span");
+  cat.id = "detail-category";
+  cat.className = "cat-picker";
+  fillCategoryPicker(cat, bug.category);
+
+  const whoLabel = document.createElement("label");
+  whoLabel.htmlFor = "detail-assignee";
+  whoLabel.textContent = "負責人";
+  const who = document.createElement("input");
+  who.id = "detail-assignee";
+  who.placeholder = "（沒人認領）";
+  who.maxLength = 40;
+  who.value = bug.assignee || "";
+
+  const save = document.createElement("button");
+  save.type = "button";
+  save.textContent = "儲存";
+  save.disabled = true;
+
+  const claimBtn = document.createElement("button");
+  claimBtn.type = "button";
+  claimBtn.className = "ghost-button";
+  claimBtn.textContent = "我來認領";
+
+  const msg = document.createElement("span");
+  msg.className = "inline-msg";
+
+  function refresh() {
+    const changed = !sameCategories(cat.getValue(), bug.category)
+      || who.value.trim() !== (bug.assignee || "");
+    save.disabled = !changed;
+    setMessage(msg, changed ? "尚未儲存，按儲存才會送出" : "");
+    claimBtn.classList.toggle("hidden", bug.assignee === savedName());
+  }
+  cat.onchange = refresh;
+  who.oninput = refresh;
+  refresh();
+
+  save.onclick = async () => {
+    const name = needName();
+    if (!name) return;
+    const patch = { author: name };
+    if (!sameCategories(cat.getValue(), bug.category)) patch.category = cat.getValue();
+    if (who.value.trim() !== (bug.assignee || "")) patch.assignee = who.value.trim();
+    save.disabled = true;
+    setMessage(msg, "儲存中…");
+    try {
+      await request(`/api/bugs/${bug.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      await openDetail(bug.id);
+      await loadList();
+    } catch (error) {
+      setMessage(msg, `儲存失敗：${error.message}`, "error");
+      save.disabled = false;
+    }
+  };
+
+  claimBtn.onclick = async () => {
+    const name = needName();
+    if (!name) return;
+    claimBtn.disabled = true;
+    try {
+      await request(`/api/bugs/${bug.id}/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ author: name }),
+      });
+      await openDetail(bug.id);
+      await loadList();
+    } catch (error) {
+      setMessage(msg, `認領失敗：${error.message}`, "error");
+      claimBtn.disabled = false;
+    }
+  };
+
+  box.append(catLabel, cat, whoLabel, who, save, claimBtn, msg);
+  return box;
+}
+
 function commentList(bug) {
   const section = document.createElement("div");
   section.className = "detail-section";
@@ -454,9 +608,10 @@ function renderDetail(bug) {
 
   const meta = document.createElement("div");
   meta.className = "detail-meta";
-  meta.textContent = `${bug.project}　|　${bug.reporter} 回報　|　建立 ${dateText(bug.created_at)}`
+  meta.textContent = `${bug.project}　|　${categoryName(bug.category)}　|　${bug.reporter} 回報`
+    + `　|　負責人 ${bug.assignee || "（無）"}　|　建立 ${dateText(bug.created_at)}`
     + (bug.tags ? `　|　${bug.tags}` : "");
-  content.append(meta, statusEditor(bug));
+  content.append(meta, statusEditor(bug), assignEditor(bug));
 
   const body = document.createElement("div");
   body.className = "detail-body detail-section";
@@ -669,6 +824,125 @@ $("project-form").onsubmit = async (event) => {
 
 $("manage-projects").onclick = () => { location.hash = "projects"; };
 
+/* ---------------------------------------------------------------- 分類管理 */
+
+function refreshCategorySelects() {
+  const filter = $("filter-category");
+  const report = $("report-category");
+  const keptFilter = filter.value;
+  const keptReport = report.getValue ? report.getValue() : "";
+  filter.replaceChildren(new Option("全部分類", ""), new Option("未分類", "none"));
+  CATEGORIES.forEach((c) => filter.appendChild(new Option(c.name, c.key)));
+  const valid = (v) => v === "" || v === "none" || CATEGORIES.some((c) => c.key === v);
+  filter.value = valid(keptFilter) ? keptFilter : "";
+  // 回報表單已勾的保留，但被刪掉的分類不要留著
+  const keep = splitCategories(keptReport).filter((k) => CATEGORIES.some((c) => c.key === k));
+  fillCategoryPicker(report, keep.join(","));
+}
+
+function categoryRow(category) {
+  const row = document.createElement("tr");
+  const msg = $("category-message");
+
+  const keyCell = document.createElement("td");
+  keyCell.className = "key";
+  keyCell.textContent = category.key;
+
+  const nameCell = document.createElement("td");
+  const input = document.createElement("input");
+  input.value = category.name;
+  input.onchange = async () => {
+    const next = input.value.trim();
+    if (!next) {
+      setMessage(msg, "名稱不能空白", "error");
+      input.value = category.name;
+      return;
+    }
+    try {
+      await request(`/api/categories/${encodeURIComponent(category.key)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: next }),
+      });
+      setMessage(msg, `已儲存 ${category.key}`, "ok");
+      await loadCategories();
+    } catch (error) {
+      setMessage(msg, `儲存失敗：${error.message}`, "error");
+      input.value = category.name;
+    }
+  };
+  nameCell.appendChild(input);
+
+  const countCell = document.createElement("td");
+  countCell.className = "num";
+  countCell.textContent = String(category.bug_count);
+
+  const actionCell = document.createElement("td");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "danger-button";
+  remove.textContent = "刪除";
+  if (category.bug_count > 0) {
+    remove.disabled = true;
+    remove.title = `還有 ${category.bug_count} 筆 BUG 用這個分類，不能刪除`;
+  }
+  remove.onclick = async () => {
+    if (remove.dataset.armed !== "1") {
+      remove.dataset.armed = "1";
+      remove.textContent = "再按一次確認";
+      setTimeout(() => {
+        if (remove.dataset.armed === "1") { remove.dataset.armed = ""; remove.textContent = "刪除"; }
+      }, 4000);
+      return;
+    }
+    remove.disabled = true;
+    try {
+      await request(`/api/categories/${encodeURIComponent(category.key)}`, { method: "DELETE" });
+      setMessage(msg, `已刪除 ${category.key}`, "ok");
+      await loadCategories();
+    } catch (error) {
+      setMessage(msg, `刪除失敗：${error.message}`, "error");
+      remove.disabled = false;
+      remove.dataset.armed = "";
+      remove.textContent = "刪除";
+    }
+  };
+  actionCell.appendChild(remove);
+
+  row.append(keyCell, nameCell, countCell, actionCell);
+  return row;
+}
+
+async function loadCategories() {
+  try {
+    CATEGORIES = await request("/api/categories");
+    $("category-list").replaceChildren(...CATEGORIES.map(categoryRow));
+    refreshCategorySelects();
+  } catch (error) {
+    setMessage($("category-message"), `讀取分類失敗：${error.message}`, "error");
+  }
+}
+
+$("category-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const msg = $("category-message");
+  const key = $("c-key").value.trim().toLowerCase();
+  const name = $("c-name").value.trim();
+  if (!key || !name) { setMessage(msg, "代號與名稱都要填", "error"); return; }
+  try {
+    await request("/api/categories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, name }),
+    });
+    $("c-key").value = ""; $("c-name").value = "";
+    setMessage(msg, `已新增 ${key}`, "ok");
+    await loadCategories();
+  } catch (error) {
+    setMessage(msg, `新增失敗：${error.message}`, "error");
+  }
+};
+
 /* ---------------------------------------------------------------- 附件：貼上／拖放 */
 
 // 唯一真實來源是 <input type="file"> 的 files。這樣送出的路徑完全不用改
@@ -819,8 +1093,10 @@ function route() {
     stopPolling();
     currentBugId = null;
     setMessage($("project-message"), "");
+    setMessage($("category-message"), "");
     show("projects-view");
     loadProjects();
+    loadCategories();
     return;
   }
   const id = parseInt(hash, 10);
@@ -847,6 +1123,8 @@ async function checkStale() {
 
 $("filter-project").onchange = loadList;
 $("filter-status").onchange = loadList;
+$("filter-category").onchange = loadList;
+$("filter-assignee").onchange = loadList;
 $("filter-q").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadList, 250); };
 
 $("report-form").onsubmit = async (event) => {
@@ -857,6 +1135,7 @@ $("report-form").onsubmit = async (event) => {
   const name = needName();
   if (!name) return;
   form.reporter.value = name;      // hidden 欄位，送出前才確定填的是最新的名字
+  $("report-category-value").value = $("report-category").getValue();
   button.disabled = true;
   setMessage(msg, "上傳中，請稍候…");
   try {
@@ -873,6 +1152,7 @@ $("report-form").onsubmit = async (event) => {
   }
 };
 
+fillCategoryPicker($("report-category"), "");
 paintWhoami();
 // 第一次打開（或清過瀏覽器資料）就先問名字，不要等到填完表單才發現
 if (!savedName()) openNameGate();

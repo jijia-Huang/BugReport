@@ -12,3 +12,9 @@ __pycache__/
 
 # server 執行日誌（data/ 已排除，這裡只是講清楚）
 data/server.*.log
+
+# MCP 擴充套件打包產物（python mcp/build_mcpb.py 產生）
+mcp/dist/
+
+# Git Bash 當掉時的傾印檔
+*.stackdump

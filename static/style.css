@@ -244,19 +244,19 @@ textarea { resize: vertical; }
 .inline-msg.ok { color: var(--ok); }
 
 /* ---------- 專案管理 ---------- */
-#project-form {
+#project-form, .manage-form {
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px;
   max-width: none; margin-bottom: 18px; padding: 14px 16px;
   background: var(--soft); border: 1px solid var(--line); border-radius: 7px;
 }
-#project-form label { font-size: 13px; }
-#project-form .key-field input { width: 150px; }
-#project-form .name-field input { width: 190px; }
+#project-form label, .manage-form label { font-size: 13px; }
+#project-form .key-field input, .manage-form .key-field input { width: 150px; }
+#project-form .name-field input, .manage-form .name-field input { width: 190px; }
 #project-form .repo-field { flex: 1; min-width: 240px; }
 #project-form .repo-field input { width: 100%; }
-#project-table input { width: 100%; min-width: 120px; }
-#project-table td { white-space: normal; vertical-align: middle; }
-#project-table .key { font-family: ui-monospace, Consolas, monospace; color: var(--ink-soft); white-space: nowrap; }
+#project-table input, .manage-table input { width: 100%; min-width: 120px; }
+#project-table td, .manage-table td { white-space: normal; vertical-align: middle; }
+#project-table .key, .manage-table .key { font-family: ui-monospace, Consolas, monospace; color: var(--ink-soft); white-space: nowrap; }
 #project-table .repo-col { min-width: 260px; }
 .danger-button { background: transparent; color: var(--danger); border-color: var(--field-border); }
 .danger-button:hover:not(:disabled) { background: var(--danger); color: var(--card); border-color: var(--danger); }
@@ -268,6 +268,16 @@ textarea { resize: vertical; }
   background: var(--soft); border: 1px solid var(--line); border-radius: 7px; padding: 10px 14px;
 }
 .status-editor label { font-weight: 600; font-size: 14px; }
+.assign-editor { margin-top: 10px; }
+.field { display: grid; gap: 5px; }
+.field-title { font-weight: 600; }
+.cat-picker { display: inline-flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.cat-picker label, .status-editor .cat-picker label {
+  display: inline-flex; align-items: center; gap: 5px; font-weight: normal;
+}
+.cat-picker input { width: auto; margin: 0; padding: 0; }
+.assign-editor input { width: 140px; }
+.muted { color: var(--ink-soft); }
 .detail-body {
   white-space: pre-wrap; background: var(--soft);
   border: 1px solid var(--line-soft); border-radius: 7px; padding: 14px 16px;

@@ -166,13 +166,73 @@ def main():
             assert empty_part.json()["attachments"] == [], "空 file part 不該產生附件"
             assert client.get("/api/bugs/999").status_code == 404
 
-            # 留言影片抽幀要繼承 comment_id。mock _run，不要真的啟動 ffmpeg。
+            # ---- 分類／認領／AI 改狀態（多人協作）----
+            cat = client.post("/api/categories", json={"key": "client", "name": "程式"})
+            assert cat.status_code == 201, cat.text
+            assert client.post("/api/categories", json={"key": "none", "name": "x"}).status_code == 400
+            assert [c["key"] for c in client.get("/api/categories").json()] == ["client"]
+            assert "程式" in client.get("/").text
+            bad_cat = client.post("/api/bugs", data=form(category="nope"))
+            assert bad_cat.status_code == 400, bad_cat.text
+            catbug = client.post("/api/bugs", data=form(title="分類測試", category="client")).json()
+            assert catbug["category"] == "client" and catbug["assignee"] == ""
+            cid = catbug["id"]
+            listed = client.get("/api/bugs", params={"category": "client"}).json()
+            assert [b["id"] for b in listed] == [cid], listed
+            uncategorized = client.get("/api/bugs", params={"category": "none"}).json()
+            assert cid not in [b["id"] for b in uncategorized] and uncategorized
+            assert client.get("/api/bugs", params={"category": "nope"}).status_code == 400
+            # 複選：同一筆同時出現在兩個分類
+            assert client.post("/api/categories", json={"key": "server", "name": "Server"}).status_code == 201
+            dual = client.post("/api/bugs", data=form(title="前後端", category="client, server")).json()
+            assert dual["category"] == "client,server", dual
+            for key in ("client", "server"):
+                assert dual["id"] in [b["id"] for b in client.get("/api/bugs", params={"category": key}).json()]
+            assert client.post("/api/bugs", data=form(category="client,nope")).status_code == 400
+            assert client.patch(f"/api/bugs/{dual['id']}", json={
+                "author": "主管", "category": ""}).json()["category"] == ""
+            assert client.get("/api/bugs", params={"reporter": "小王"}).json()
+
+            def queue(me):
+                got = client.get("/api/bugs", params={"unhandled": "true", "me": me})
+                assert got.status_code == 200, got.text
+                return [b["id"] for b in got.json()]
+            assert cid in queue("dev-a") and cid in queue("dev-b")
+            claimed = client.post(f"/api/bugs/{cid}/claim", json={"author": "dev-a"})
+            assert claimed.status_code == 200 and claimed.json()["assignee"] == "dev-a"
+            stolen = client.post(f"/api/bugs/{cid}/claim", json={"author": "dev-b"})
+            assert stolen.status_code == 409, stolen.text
+            assert "dev-a" in stolen.json()["detail"]
+            assert cid not in queue("dev-b")
+            assert [b["id"] for b in client.get("/api/bugs", params={"assignee": "dev-a"}).json()] == [cid]
+            assert client.post(f"/api/bugs/{cid}/release", json={"author": "dev-b"}).status_code == 409
+            assert client.post(f"/api/bugs/999/claim", json={"author": "dev-a"}).status_code == 404
+
+            # AI 改狀態：走同一個 PATCH，歷程留言記下是誰
+            fixed = client.patch(f"/api/bugs/{cid}", json={
+                "status": "fixed", "author": "dev-a", "note": "改了 Button.ts:12"})
+            assert fixed.status_code == 200 and fixed.json()["status"] == "fixed"
+            assert any(c["author"] == "dev-a" and "待修 → 已修" in c["body"]
+                       for c in fixed.json()["comments"])
+
+            # 人工在網頁上改分類、清掉負責人
+            moved = client.patch(f"/api/bugs/{cid}", json={
+                "author": "主管", "category": "", "assignee": ""})
+            assert moved.status_code == 200, moved.text
+            assert moved.json()["category"] == "" and moved.json()["assignee"] == ""
+            assert client.patch(f"/api/bugs/{cid}", json={
+                "author": "主管", "category": "nope"}).status_code == 400
+            assert client.delete("/api/categories/client").status_code == 200
+            assert client.delete("/api/categories/server").status_code == 200
+
+            # 留言影片：轉檔完要掛在同一則留言上、變成 ready，而且不再抽幀（AI 直接看影片）。
+            # mock _run，不要真的啟動 ffmpeg。
             import media
             class _FakeRun:
-                stdout = "2.0"
+                stdout = ""
             def _fake_run(command):
                 out = Path(command[-1])
-                if out.suffix.lower() in {".mp4", ".jpg"}:
+                if out.suffix.lower() == ".mp4":
                     out.parent.mkdir(parents=True, exist_ok=True)
                     out.write_bytes(b"x")
                 return _FakeRun()
@@ -187,9 +247,12 @@ def main():
                 assert video_cmt.status_code == 200, video_cmt.text
                 got = client.get(f"/api/bugs/{bug_id}").json()
                 cmt = [c for c in got["comments"] if c["body"] == "看影片"][-1]
-                frames = [a for a in got["attachments"] if a["kind"] == "frame"]
-                assert frames, got["attachments"]
-                assert all(a["comment_id"] == cmt["id"] for a in frames), frames
+                videos = [a for a in got["attachments"]
+                          if a["kind"] == "video" and a["comment_id"] == cmt["id"]]
+                assert len(videos) == 1 and videos[0]["state"] == "ready", got["attachments"]
+                assert videos[0]["filename"].endswith(".mp4"), videos
+                assert not [a for a in got["attachments"] if a["kind"] == "frame"], \
+                    "影片不該再自動抽幀"
             finally:
                 media._run = old_run
         print("SKIP ffmpeg tests: 轉檔依賴外部 ffmpeg，避免測試啟動實際轉檔。")

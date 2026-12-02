@@ -24,6 +24,18 @@
           <option value="{{ project.key }}">{{ project.name }}</option>
           {% endfor %}
         </select>
+        <select id="filter-category" aria-label="分類">
+          <option value="">全部分類</option>
+          <option value="none">未分類</option>
+          {% for category in categories %}
+          <option value="{{ category.key }}">{{ category.name }}</option>
+          {% endfor %}
+        </select>
+        <select id="filter-assignee" aria-label="負責人">
+          <option value="">全部負責人</option>
+          <option value="mine">我認領的</option>
+          <option value="unassigned">沒人認領</option>
+        </select>
         <select id="filter-status" aria-label="狀態">
           <option value="">全部狀態</option>
           {% for key, label in statuses.items() %}
@@ -35,7 +47,7 @@
       <div class="topbar-actions">
         <button id="whoami" class="ghost-button" type="button" title="點一下換人"></button>
         <button id="theme-toggle" class="ghost-button" type="button" title="切換深淺色" aria-label="切換深淺色"></button>
-        <button id="manage-projects" class="ghost-button" type="button">專案</button>
+        <button id="manage-projects" class="ghost-button" type="button">專案／分類</button>
         <button id="new-bug" type="button">＋ 回報 BUG</button>
       </div>
     </div>
@@ -65,8 +77,8 @@
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>編號</th><th>狀態</th><th>標題</th><th>標籤</th>
-            <th>回報人</th><th>更新時間</th><th class="num">附件</th><th class="num">留言</th>
+            <th>編號</th><th>狀態</th><th>分類</th><th>標題</th><th>標籤</th>
+            <th>回報人</th><th>負責人</th><th>更新時間</th><th class="num">附件</th><th class="num">留言</th>
           </tr></thead>
           <tbody id="bug-list"></tbody>
         </table>
@@ -79,6 +91,13 @@
         <label>專案<select id="report-project" name="project" required>
           {% for project in projects %}<option value="{{ project.key }}">{{ project.name }}</option>{% endfor %}
         </select></label>
+        <div class="field">
+          <span class="field-title">分類</span>
+          <!-- 由 JS 依分類清單畫出勾選框；可複選，送出前寫進下面的 hidden 欄位 -->
+          <span id="report-category" class="cat-picker"></span>
+          <span class="hint">可以複選。不確定是哪一邊就兩個都勾，或都不勾（未分類），之後都可以改。</span>
+          <input id="report-category-value" name="category" type="hidden">
+        </div>
         <label>標題<input name="title" required maxlength="200" placeholder="一句話說明問題"></label>
         <label>內容<textarea name="body" rows="7" placeholder="怎麼重現？預期是什麼、實際是什麼？"></textarea></label>
         <label>標籤<input name="tags" placeholder="逗號分隔，例如：UI,數值,音效"></label>
@@ -89,7 +108,7 @@
             <b>截圖可以直接按 Ctrl+V 貼上</b>（Win+Shift+S 截完就貼，不必先存檔），也可以把檔案拖進來。<br>
             圖片、影片、以及 log／json／md／csv／lua 等文字檔和 pdf／zip 都可以。
             <b>文字檔特別有用</b> —— Claude 讀得懂內容，通常比截圖更精確。<br>
-            影片會自動壓縮並抽出關鍵幀，上傳後需要等一下才看得到。
+            影片會自動壓縮，上傳後需要等一下才看得到。
           </span>
         </label>
         <div id="attach-preview" class="attach-preview"></div>
@@ -118,6 +137,23 @@
         </table>
       </div>
       <p class="hint" style="margin-top:12px">名稱與 repo 路徑改完離開欄位就會自動儲存。有 BUG 掛著的專案不能刪除。</p>
+
+      <div class="panel-title" style="margin-top:32px"><h2>分類管理</h2></div>
+      <p class="hint">分類決定 BUG 該由誰處理（例如程式、美術、企劃規格）。各人的 AI 會依分類撈自己的待修清單。</p>
+      <form id="category-form" class="manage-form">
+        <label class="key-field">代號<input id="c-key" placeholder="client" maxlength="32" required>
+          <span class="hint">小寫英數，之後不能改</span></label>
+        <label class="name-field">名稱<input id="c-name" placeholder="程式" required>
+          <span class="hint">下拉選單看到的</span></label>
+        <button type="submit">新增分類</button>
+        <span id="category-message" class="inline-msg"></span>
+      </form>
+      <div class="table-wrap">
+        <table id="category-table" class="manage-table">
+          <thead><tr><th>代號</th><th>名稱</th><th class="num">BUG</th><th></th></tr></thead>
+          <tbody id="category-list"></tbody>
+        </table>
+      </div>
     </section>
 
     <section id="detail-view" class="panel hidden">
@@ -129,6 +165,7 @@
   <script>
     // 狀態標籤的單一來源：由 app.py 從 db.STATUS_LABELS 注入，前端不另寫一份。
     window.STATUS_LABELS = {{ statuses | tojson }};
+    window.CATEGORIES = {{ categories | tojson }};
   </script>
   <script src="/static/app.js"></script>
 </body>

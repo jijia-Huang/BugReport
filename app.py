@@ -5,8 +5,8 @@ from urllib.parse import quote
 import logging
 import time
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import BackgroundTasks, FastAPI, File, Form, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -59,6 +59,22 @@ class BugPatch(BaseModel):
     title: Optional[str] = None
     body: Optional[str] = None
     tags: Optional[str] = None
+    category: Optional[str] = None   # 可複選，逗號分隔；"" = 改回未分類
+    assignee: Optional[str] = None   # 人工指派／清除（"" = 清掉），不檢查原本是誰
+
+
+class ClaimRequest(BaseModel):
+    author: str
+    force: bool = False
+
+
+class CategoryCreate(BaseModel):
+    key: str
+    name: str
+
+
+class CategoryPatch(BaseModel):
+    name: Optional[str] = None
 
 
 class ProjectCreate(BaseModel):
@@ -88,6 +104,11 @@ async def not_found_handler(request: Request, exc: db.NotFound):
     return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
+@app.exception_handler(db.Conflict)
+async def conflict_handler(request: Request, exc: db.Conflict):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
 @app.exception_handler(media.UploadTooLarge)
 async def upload_too_large_handler(request: Request, exc: media.UploadTooLarge):
     return JSONResponse(status_code=413, content={"detail": "附件超過大小限制"})
@@ -96,6 +117,23 @@ async def upload_too_large_handler(request: Request, exc: media.UploadTooLarge):
 def _check_project(project: Optional[str]) -> None:
     if project and project not in db.project_keys():
         raise ValueError(f"無效專案：{project}")
+
+
+def _check_category(category: Optional[str], allow_none: bool = False) -> None:
+    """
+    寫入時 category 可複選（逗號分隔），每一個都要在分類清單內；空字串＝未分類。
+    allow_none：篩選時只吃單一 key，另外接受 CATEGORY_NONE 表示「未分類」。
+    """
+    if not category:
+        return
+    if allow_none:
+        if category != db.CATEGORY_NONE and category not in db.category_keys():
+            raise ValueError(f"無效分類：{category}")
+        return
+    valid = set(db.category_keys())
+    bad = [c for c in db.split_categories(category) if c not in valid]
+    if bad:
+        raise ValueError(f"無效分類：{', '.join(bad)}")
 
 
 def _bug_with_urls(bug: dict) -> dict:
@@ -132,6 +170,7 @@ async def root(request: Request):
         {
             "request": request,
             "projects": db.list_projects(),
+            "categories": db.list_categories(),
             "statuses": db.STATUS_LABELS,
         },
     )
@@ -169,6 +208,36 @@ async def delete_project(key: str):
     return {'deleted': key}
 
 
+@app.get('/api/categories')
+async def list_categories():
+    return db.list_categories()
+
+
+@app.post('/api/categories', status_code=201)
+async def create_category(category: CategoryCreate):
+    key = db.create_category(category.key, category.name)
+    return _get_category(key)
+
+
+@app.patch('/api/categories/{key}')
+async def patch_category(key: str, patch: CategoryPatch):
+    db.update_category(key, **patch.model_dump(exclude_unset=True))
+    return _get_category(key)
+
+
+@app.delete('/api/categories/{key}')
+async def delete_category(key: str):
+    db.delete_category(key)
+    return {'deleted': key}
+
+
+def _get_category(key: str) -> dict:
+    category = next((c for c in db.list_categories() if c['key'] == key), None)
+    if category is None:
+        raise db.NotFound(f'找不到分類 {key!r}')
+    return category
+
+
 @app.get("/api/bugs")
 async def list_bugs(
     project: Optional[str] = None,
@@ -176,14 +245,26 @@ async def list_bugs(
     tag: Optional[str] = None,
     q: Optional[str] = None,
     unhandled: bool = False,
+    category: Optional[str] = None,
+    assignee: Optional[str] = None,
+    unassigned: bool = False,
+    reporter: Optional[str] = None,
+    me: Optional[str] = None,
 ):
+    """
+    category=none 篩未分類。unhandled 是 me 的待處理佇列（open、沒被別人認領、me 還沒碰過），
+    多人協作時一定要帶 me，否則會用預設的 claude 身分判斷。
+    """
     # CLI 用 --status all 表示不篩選，API 也接受同一個詞，否則照 CLI 習慣打 API 會拿到 400。
     # db 層只認四個合法狀態，"全部" 的表達方式是不傳。
     if status == "all":
         status = None
     try:
         _check_project(project)
-        return db.list_bugs(project, status, tag, q, unhandled)
+        _check_category(category, allow_none=True)
+        return db.list_bugs(project, status, tag, q, unhandled, category=category,
+                            assignee=assignee, unassigned=unassigned,
+                            reporter=reporter, me=me)
     except ValueError as error:
         return _bad_value(error)
 
@@ -201,6 +282,7 @@ async def create_bug(
     body: str = Form(""),
     tags: str = Form(""),
     reporter: str = Form(...),
+    category: str = Form(""),        # 可複選，逗號分隔
     files: Optional[List[UploadFile]] = File(None),
 ):
     # 沒選檔案的 file input，瀏覽器（new FormData(form)）仍然會送出一個 filename="" 的
@@ -209,10 +291,11 @@ async def create_bug(
     uploads = [f for f in (files or []) if (f.filename or "").strip()]
     try:
         _check_project(project)
+        _check_category(category)
         _validate_uploads(uploads)
     except ValueError as error:
         return _bad_value(error)
-    bug_id = db.create_bug(project, title, reporter, body, tags)
+    bug_id = db.create_bug(project, title, reporter, body, tags, category=category)
     max_bytes = int(db.load_config().get("max_upload_mb", 500)) * (1 << 20)
     for upload in uploads:
         filename, kind, size = await media.save_upload(bug_id, upload, max_bytes)
@@ -220,7 +303,7 @@ async def create_bug(
         attachment_id = db.add_attachment(bug_id, filename, kind, size, state)
         if kind == "video":
             background_tasks.add_task(
-                media.process_video, bug_id, attachment_id, filename, comment_id=None
+                media.process_video, bug_id, attachment_id, filename
             )
         await upload.close()
     return _bug_with_urls(db.get_bug(bug_id))
@@ -235,11 +318,49 @@ async def patch_bug(bug_id: int, patch: BugPatch):
         raise db.BadInput(f"無效狀態：{values['status']}")
     if values.get("title") is not None and not values["title"].strip():
         raise db.BadInput("標題不可為空")
+    if values.get("category") is not None:
+        try:
+            _check_category(values["category"])
+        except ValueError as error:
+            return _bad_value(error)
+        db.set_category(bug_id, values["category"], patch.author)
+    if values.get("assignee") is not None:
+        db.set_assignee(bug_id, values["assignee"], patch.author)
     if values.get("status") is not None:
         db.set_status(bug_id, values["status"], patch.author, values.get("note"))
     fields = {key: values[key] for key in ("title", "body", "tags") if key in values}
     if fields:
         db.update_bug(bug_id, **fields)
+    return _bug_with_urls(db.get_bug(bug_id))
+
+
+@app.get("/api/bugs/{bug_id}/preview/{filename}")
+def preview_attachment(bug_id: int, filename: str, max_px: int = Query(1280, alias="max")):
+    """
+    圖片附件的縮圖（JPEG）。給 MCP 回傳圖片用：原圖可能好幾 MB，縮過才塞得進回應。
+    刻意用同步 def：ffmpeg 會卡幾百毫秒，FastAPI 會把它丟到 threadpool，不擋其他請求。
+    """
+    bug = db.get_bug(bug_id)
+    att = next((a for a in bug["attachments"] if a["filename"] == filename), None)
+    if att is None or att["kind"] not in ("image", "frame") or att["state"] != "ready":
+        raise db.NotFound(f"BUG #{bug_id} 沒有圖片附件 {filename!r}")
+    path = media.image_preview(bug_id, filename, max_px=min(max(max_px, 200), 2000))
+    if path is None:
+        raise db.NotFound("縮圖產生失敗，請改用原圖網址")
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@app.post("/api/bugs/{bug_id}/claim")
+async def claim_bug(bug_id: int, req: ClaimRequest):
+    """認領。已被別人認領回 409；force=true 才會搶過來（並留歷程）。"""
+    db.claim(bug_id, req.author, force=req.force)
+    return _bug_with_urls(db.get_bug(bug_id))
+
+
+@app.post("/api/bugs/{bug_id}/release")
+async def release_bug(bug_id: int, req: ClaimRequest):
+    """放棄認領。不是自己的回 409；force=true 可解除別人的（處理卡住的認領）。"""
+    db.release(bug_id, req.author, force=req.force)
     return _bug_with_urls(db.get_bug(bug_id))
 
 
@@ -269,8 +390,7 @@ async def add_comment(
         )
         if kind == "video":
             background_tasks.add_task(
-                media.process_video, bug_id, attachment_id, filename,
-                comment_id=comment_id,
+                media.process_video, bug_id, attachment_id, filename
             )
         await upload.close()
     return _bug_with_urls(db.get_bug(bug_id))
