@@ -44,7 +44,17 @@ class DynamicUploadFiles(StaticFiles):
 
 
 Path(db.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
-app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
+class NoCacheStaticFiles(StaticFiles):
+    """網頁的 JS/CSS 每次都向伺服器確認有沒有新版（沒變只回 304，很便宜）。
+    否則瀏覽器可能沿用舊的 app.js，伺服器更新後新功能（例如登記名字給 AI 外掛）不會生效。"""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/static", NoCacheStaticFiles(directory=str(ROOT / "static")), name="static")
 app.mount(
     "/files",
     DynamicUploadFiles(directory=str(db.UPLOAD_DIR), check_dir=False),

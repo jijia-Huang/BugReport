@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "bugreport",
   "display_name": "BUG 回報工具",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "內網 BUG 回報工具：企劃查重、送單（可帶剪貼簿截圖）、驗收；程式依分類撈待辦、認領、看截圖與 log、修完改狀態。",
   "author": {
     "name": "黃紀嘉"

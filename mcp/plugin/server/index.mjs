@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 // 外掛沒填的設定值，有的用戶端會把 "${user_config.xxx}" 原封不動傳進來。當成沒設定，
 // 否則所有寫入會記在一個叫 "${user_config.user_name}" 的人名下。
@@ -58,8 +58,10 @@ async function http(method, url, { json, form, raw } = {}) {
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try { detail = (await res.json()).detail || detail; } catch { /* 不是 JSON */ }
-    if (res.status === 409) throw new UserError(`衝突：${detail}`);
-    throw new UserError(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const err = new UserError(res.status === 409 ? `衝突：${detail}`
+      : typeof detail === "string" ? detail : JSON.stringify(detail));
+    err.status = res.status;
+    throw err;
   }
   if (raw) return res;
   return res.json();
@@ -76,29 +78,37 @@ const qs = (params) => {
 };
 
 // 身分：外掛設定有填就用設定的；沒填就問伺服器「這台電腦在網頁上用的是誰」（網頁打開時會登記）。
-// 查到就記住；查不到不記，下次再問 —— 使用者可能這時才去打開網頁。
-let identity = ME ? { name: ME, source: "外掛設定" } : null;
+// 自動帶入的不快取：每次寫入前都問一次（很便宜），網頁上改了名字馬上生效；伺服器剛好問不到時沿用上次的。
+const configured = ME ? { name: ME, source: "外掛設定" } : null;
+let lastAuto = null;
+let serverTooOld = false;
 
 async function whoAmI() {
-  if (identity) return identity;
+  if (configured) return configured;
   try {
     const r = await http("GET", "/api/whoami");
-    if (r.name) identity = { name: r.name, source: `自動帶入（這台電腦 ${r.ip} 在 BUG 網頁上用的名字）` };
+    serverTooOld = false;
+    lastAuto = r.name ? { name: r.name, source: `自動帶入（這台電腦 ${r.ip} 在 BUG 網頁上用的名字）` } : null;
   } catch (err) {
     if (err instanceof UserError && err.message.startsWith("連不到")) throw err;
-    log("whoami failed", err.message);   // 舊版伺服器沒有 /api/whoami
+    if (err.status === 404) serverTooOld = true;   // 舊版伺服器沒有 /api/whoami
+    log("whoami failed", err.message);
   }
-  return identity;
+  return lastAuto;
+}
+
+function unknownMessage() {
+  if (serverTooOld) {
+    return "BUG 回報伺服器還是舊版，不支援自動帶入名字。請通知架伺服器的人重啟 BUG 回報服務；" +
+      "等不及的話，也可以在外掛設定的「你的名字」先填上名字。";
+  }
+  return "還不知道你是誰。請在這台電腦上用瀏覽器打開 BUG 回報網頁一次（" + BASE + "），" +
+    "網頁上設定過名字的話會自動帶過來，然後再試一次。";
 }
 
 async function requireMe() {
   const id = await whoAmI();
-  if (!id) {
-    throw new UserError(
-      "還不知道你是誰。請在這台電腦上用瀏覽器打開 BUG 回報網頁一次（" + BASE + "），" +
-      "網頁上設定過名字的話會自動帶過來，然後再試一次。"
-    );
-  }
+  if (!id) throw new UserError(unknownMessage());
   return id.name;
 }
 
@@ -249,7 +259,7 @@ const TOOLS = [
       const me = id?.name;
       const out = {
         server: BASE,
-        me: me || `（還不知道你是誰：請在這台電腦用瀏覽器打開 ${BASE} 一次，網頁上的名字會自動帶過來）`,
+        me: me || `（${unknownMessage()}）`,
         me_source: id?.source,
         server_code_stale: health.stale,
         projects: projects.map((p) => ({ key: p.key, name: p.name, repo_on_server: p.repo, bugs: p.bug_count })),
