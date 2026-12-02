@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 // 外掛沒填的設定值，有的用戶端會把 "${user_config.xxx}" 原封不動傳進來。當成沒設定，
 // 否則所有寫入會記在一個叫 "${user_config.user_name}" 的人名下。
@@ -24,7 +24,9 @@ const setting = (v) => {
   const s = (v || "").trim();
   return /^\$\{.*\}$/.test(s) ? "" : s;
 };
-const BASE = (setting(process.env.BUGREPORT_URL) || "http://localhost:8100").replace(/\/+$/, "");
+// 沒設定就用內網的正式伺服器 —— 用指令安裝外掛時不會問設定，這樣裝好就能用
+const DEFAULT_URL = "http://192.168.165.78:8100";
+const BASE = (setting(process.env.BUGREPORT_URL) || DEFAULT_URL).replace(/\/+$/, "");
 const ME = setting(process.env.BUGREPORT_USER);
 const STATUSES = ["open", "fixed", "verified", "wontfix"];
 const STATUS_LABELS = { open: "待修", fixed: "已修", verified: "已驗收", wontfix: "不修" };
